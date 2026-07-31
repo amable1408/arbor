@@ -1,0 +1,71 @@
+# arbor
+
+A fast, dependency-free **directory-structure exporter** — a `tree`-style CLI that walks a
+directory (names and hierarchy only, never file contents) and renders it to **8 formats**:
+box-drawing tree, Markdown, JSON, YAML, Mermaid, HTML, CSV, and a flat path list.
+
+```
+$ arbor src
+src
+├── main.c
+├── util
+│   ├── log.c
+│   └── log.h
+└── README.md
+
+2 directories, 4 files
+```
+
+## Features
+
+- **8 output formats** — `-f tree|markdown|json|yaml|mermaid|html|csv|paths`.
+- **Filtering** — dotfiles (`-a`), glob include/exclude (`-e`/`-i`, path-aware when the glob
+  contains `/`), depth limit (`-L`), directories-only (`-d`), and `--prune` (drop empty dirs).
+- **Detail columns** — size (`-s`, human or `--bytes`), mtime (`-t`), child counts (`-c`),
+  classify (`-F`, `/` for dirs and `@` for links), and `--du` recursive directory totals.
+  `json`/`yaml`/`csv` carry `size`/`mtime` and `link`/`unreadable`/`cycle` state too.
+- **Colour** — `--color auto|always|never` and `--rainbow` (a distinct hue per depth level).
+- **Sorting** — `--sort name|size|mtime|ext` with natural, case-insensitive name order
+  (`file2` before `file10`), `-r` to reverse.
+- **Symlink-safe** — links and directory junctions are leaves by default; `-l/--follow-symlinks`
+  opts in, guarded against cycles (resolves reparse points on Windows, symlinks on POSIX).
+- **Path-list input** — `--from-file FILE` (`-` = stdin): build the tree from a newline list,
+  e.g. `git ls-files | arbor --from-file -`. Every format and filter still applies.
+- **`--print0`** for `xargs -0`-friendly paths output.
+
+Run `arbor --help` for the full flag list, `arbor --version` for the version.
+
+## Building
+
+No external dependencies — just the C standard library and libm. Requires a **C23** compiler
+(gcc 13+ / clang 16+).
+
+```sh
+make            # -> ./arbor
+make test       # build and run the unit suite (18 cases)
+
+# or with CMake
+cmake -B build && cmake --build build
+ctest --test-dir build
+```
+
+## What's in `vendor/`
+
+arbor is built on a small, self-contained subset of a larger C framework ("CFW"). Rather than
+depend on that framework, the exact modules arbor uses (memory, strings, containers, `dir`/
+`file`, `datetime`, `argparse`, …) are vendored under `vendor/cfw/`, so this repository builds
+standalone. Two headers there carry a tiny local edit to keep the subset free of an unrelated
+math/SIMD dependency — see the comments in `vendor/cfw/util/memory/memory.h` and
+`vendor/cfw/math/scalar.h`.
+
+## Notes & limits
+
+- Tested on Linux (gcc/clang) and Windows (MinGW). The release build strips diagnostic
+  scaffolding for speed; it is fuzzed and stress-tested (see [test/TESTING.md](test/TESTING.md)).
+- The walk/renderers recurse one frame per directory level; depth is bounded (PATH_MAX, the
+  `--from-file` line limit, and a hard 4096-level cap), so arbor is safe on a conventional
+  stack. Running it on a sub-1 MB-stack thread with a pathologically deep tree is unsupported.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The vendored `vendor/cfw/` sources are covered by the same terms.

@@ -1,0 +1,3117 @@
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <char/char.h>
+//-----------------------------------------------------------------------------------------------------------------------------
+// === Macros and Constants (alphabetized) ===
+//-----------------------------------------------------------------------------------------------------------------------------
+#define _CHAR_FROM_NUMBERS_F_PRECISION_DEFAULT 4
+
+// === Static/Internal Variables ===
+// (Add this section if there are any static file-local variables. If not, skip.)
+// (None)
+
+// === Static/Internal Functions ===
+#ifdef ARENA_IMPLEMENTATION
+static void _char_add(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator)
+#else
+static void _char_add(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", *self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "USIZE_MAX - self_size - CHAR_END_CHARACTER", USIZE_MAX - self_size - CHAR_END_CHARACTER, "self_size + data_size overflows USize", data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER);
+
+    char *const buffer = *self;
+#ifdef ARENA_IMPLEMENTATION
+    *self = (char*) allocator_borrow(self_size + data_size + CHAR_END_CHARACTER, allocator);
+#else
+    *self = (char*) allocator_borrow(self_size + data_size + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    if (self_index == self_size - 1) {
+        char_copy_2(*self, buffer, self_size);
+        char_replace_2(*self, self_size, (char*) data, data_size);
+    }
+    else {
+        if (self_index > 0) {
+            char_copy_2(*self, buffer, self_index);
+        }
+
+        char_replace_2(*self, self_index, (char*) data, data_size);
+        char_replace_2(*self, self_index + data_size, (char*) buffer + self_index, self_size - self_index);
+    }
+
+#ifdef ARENA_IMPLEMENTATION
+    allocator_release(buffer, allocator);
+#else
+    allocator_release(buffer);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static void _char_add_fixed(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator)
+#else
+static void _char_add_fixed(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "USIZE_MAX - self_size - CHAR_END_CHARACTER", USIZE_MAX - self_size - CHAR_END_CHARACTER, "self_size + data_size overflows USize", data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size + data_size + CHAR_END_CHARACTER", self_size + data_size + CHAR_END_CHARACTER, "self_capacity", self_capacity, "result does not fit in self_capacity", self_size + data_size + CHAR_END_CHARACTER > self_capacity);
+
+    if (self_size == 0) {
+        char_copy_3(self, self_capacity, (char*) data, data_size);
+    }
+    else {
+        if (self_index == self_size - 1) {
+            char_replace_2(self, self_size, (char*) data, data_size);
+        }
+        else {
+#ifdef ARENA_IMPLEMENTATION
+            char *const buffer = (char*) allocator_borrow(self_capacity, allocator);
+#else
+            char *const buffer = (char*) allocator_borrow(self_capacity);
+#endif // ARENA_IMPLEMENTATION
+
+            if (self_index > 0) {
+                char_copy_2(buffer, self, self_index);
+            }
+
+            char_replace_2(self, self_index, (char*) data, data_size);
+            char_replace_2(self, self_index + data_size, (char*) buffer + self_index, self_size - self_index);
+
+#ifdef ARENA_IMPLEMENTATION
+            allocator_release(buffer, allocator);
+#else
+            allocator_release(buffer);
+#endif // ARENA_IMPLEMENTATION
+        }
+    }
+
+    trace_log_pop();
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new_from_numbers_int(ISize const number, U8 const padding, Arena *const allocator)
+#else
+static char* _char_new_from_numbers_int(ISize const number, U8 const padding)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    bool const negative = number < 0;
+    USize const magnitude = negative ? (USize) -(number + 1) + 1 : (USize) number;
+    USize const sign = negative ? 1 : 0;
+
+    USize digits = 1;
+
+    for (USize n = magnitude; n >= 10; n /= 10) {
+        digits += 1;
+    }
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(sign + padding + digits + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(sign + padding + digits + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    char_fill(buffer, sign + padding + digits, '0');
+
+    if (negative) {
+        buffer[0] = '-';
+    }
+
+    USize n = magnitude;
+
+    for (USize k = 0; k < digits; ++k) {
+        buffer[sign + padding + digits - 1 - k] = (char) ((n % 10) + '0');
+        n /= 10;
+    }
+
+    buffer[sign + padding + digits] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new_from_numbers_uint(USize const number, U8 const padding, Arena *const allocator)
+#else
+static char* _char_new_from_numbers_uint(USize const number, U8 const padding)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    USize digits = 1;
+
+    for (USize n = number; n >= 10; n /= 10) {
+        digits += 1;
+    }
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(padding + digits + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(padding + digits + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    char_fill(buffer, padding + digits, '0');
+
+    USize n = number;
+
+    for (USize k = 0; k < digits; ++k) {
+        buffer[padding + digits - 1 - k] = (char) ((n % 10) + '0');
+        n /= 10;
+    }
+
+    buffer[padding + digits] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static void _char_move(char **const self, char **const data, Arena *const allocator)
+#else
+static void _char_move(char **const self, char **const data)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_null(LOG_METADATA, "*data", *data);
+
+    if (*self != nullptr) {
+#ifdef ARENA_IMPLEMENTATION
+        allocator_release((void*) *self, allocator);
+#else
+        allocator_release((void*) *self);
+#endif // ARENA_IMPLEMENTATION
+    }
+
+    *self = *data;
+
+    *data = nullptr;
+
+    trace_log_pop();
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new(char const *const data, USize const data_size, Arena *const allocator)
+#else
+static char* _char_new(char const *const data, USize const data_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    USize const char_new_size = data_size + CHAR_END_CHARACTER;
+#ifdef ARENA_IMPLEMENTATION
+    char *const char_new = (char*) allocator_borrow(char_new_size, allocator);
+#else
+    char *const char_new = (char*) allocator_borrow(char_new_size);
+#endif // ARENA_IMPLEMENTATION
+
+    char_copy_3(char_new, char_new_size, data, data_size);
+
+    trace_log_pop();
+
+    return char_new;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_from_trim(char *const self, USize const self_size, Arena *const allocator)
+#else
+static char* _char_from_trim(char *const self, USize const self_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    USize from = 0;
+    USize to = self_size;
+
+    while (from < to && char_is_whitespace(self[from])) {
+        from += 1;
+    }
+
+    while (to > from && char_is_whitespace(self[to - 1])) {
+        to -= 1;
+    }
+
+    USize const size = to - from;
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    if (size > 0) {
+        char_copy_3(buffer, size + CHAR_END_CHARACTER, self + from, size);
+    }
+
+    buffer[size] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new_slice(char const *const self, USize const self_size, USize const self_index, Arena *const allocator)
+#else
+static char* _char_new_slice(char const *const self, USize const self_size, USize const self_index)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const char_new = _char_new(self + self_index, self_size - self_index, allocator);
+#else
+    char *const char_new = _char_new(self + self_index, self_size - self_index);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return char_new;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new_slice_range(char const *const self, USize const self_size, USize const self_from, USize const self_to, Arena *const allocator)
+#else
+static char* _char_new_slice_range(char const *const self, USize const self_size, USize const self_from, USize const self_to)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_from", self_from, "self_size", self_size, "self_from > self_size", self_from > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_to", self_to, "self_size", self_size, "self_to > self_size", self_to > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_from", self_from, "self_to", self_to, "self_from > self_to", self_from > self_to);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(self_to - self_from + 1 + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(self_to - self_from + 1 + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    for (USize i = 0; i <= self_to - self_from; ++i) {
+        buffer[i] = self[self_from + i];
+    }
+
+    buffer[self_to - self_from + 1] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static void _char_remove(char **const self, USize const self_size, USize const index, Arena *const allocator)
+#else
+static void _char_remove(char **const self, USize const self_size, USize const index)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", *self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self_size", self_size, "index >= self_size", index >= self_size);
+
+    char *const buffer = *self;
+
+#ifdef ARENA_IMPLEMENTATION
+    *self = (char*) allocator_borrow(self_size - 1 + CHAR_END_CHARACTER, allocator);
+#else
+    *self = (char*) allocator_borrow(self_size - 1 + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    char_copy_2(*self, buffer, index);
+
+    for (USize i = index; i < self_size - 1; ++i) {
+        (*self)[i] = buffer[i + 1];
+    }
+
+    (*self)[self_size - 1] = '\0';
+
+#ifdef ARENA_IMPLEMENTATION
+    allocator_release(buffer, allocator);
+#else
+    allocator_release(buffer);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_repeat(char *const data, USize const data_size, USize const count, Arena *const allocator)
+#else
+static char* _char_repeat(char *const data, USize const data_size, USize const count)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+    error_check_non_value_uint(LOG_METADATA, "count", count);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "count", count, "USIZE_MAX / data_size", USIZE_MAX / data_size, "data_size * count overflows USize", count > USIZE_MAX / data_size);
+
+    USize const buffer_size = data_size * count;
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    for (USize i = 0; i < count; ++i) {
+        char_replace_2(buffer, data_size * i, data, data_size);
+    }
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_split(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size, Arena *const allocator)
+#else
+static char* _char_split(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
+    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
+
+    USize const delimiter_index = char_find_3(self, self_size, 0, (char*) delimiter, delimiter_size);
+    USize const char_split_size = delimiter_index == CHAR_NPOS ? self_size : delimiter_index;
+#ifdef ARENA_IMPLEMENTATION
+    char *const char_token = _char_new(self, char_split_size, allocator);
+#else
+    char *const char_token = _char_new(self, char_split_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return char_token;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_new_replace(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator)
+#else
+static char* _char_new_replace(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "find", (void*) find);
+    error_check_non_value_uint(LOG_METADATA, "find_size", find_size);
+    error_check_null(LOG_METADATA, "replace", (void*) replace);
+
+    USize const count = char_find_count_3(self, self_size, find, find_size);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "count", count, "USIZE_MAX / replace_size", replace_size > 0 ? USIZE_MAX / replace_size : USIZE_MAX, "count * replace_size overflows USize", replace_size > 0 && count > USIZE_MAX / replace_size);
+
+    USize const result_size = (self_size - count * find_size) + count * replace_size;
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(result_size + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(result_size + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    USize read = 0;
+    USize write = 0;
+
+    while (read < self_size) {
+        bool matched = find_size <= self_size - read;
+
+        if (matched) {
+            for (USize j = 0; j < find_size; ++j) {
+                if (self[read + j] != find[j]) {
+                    matched = false;
+
+                    break;
+                }
+            }
+        }
+
+        if (matched) {
+            for (USize j = 0; j < replace_size; ++j) {
+                buffer[write + j] = replace[j];
+            }
+
+            read += find_size;
+            write += replace_size;
+        }
+        else {
+            buffer[write] = self[read];
+
+            read += 1;
+            write += 1;
+        }
+    }
+
+    buffer[result_size] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static char* _char_join(char const *const *const parts, USize const count, char const *const separator, USize const separator_size, Arena *const allocator)
+#else
+static char* _char_join(char const *const *const parts, USize const count, char const *const separator, USize const separator_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "parts", (void*) parts);
+    error_check_non_value_uint(LOG_METADATA, "count", count);
+    error_check_null(LOG_METADATA, "separator", (void*) separator);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "count - 1", count - 1, "USIZE_MAX / separator_size", separator_size > 0 ? USIZE_MAX / separator_size : USIZE_MAX, "(count - 1) * separator_size overflows USize", separator_size > 0 && count - 1 > USIZE_MAX / separator_size);
+
+    USize total = (count - 1) * separator_size;
+
+    for (USize i = 0; i < count; ++i) {
+        error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
+
+        USize const part_size = char_length(parts[i]);
+
+        error_check_out_of_bound_uint(LOG_METADATA, "part_size", part_size, "USIZE_MAX - total", USIZE_MAX - total, "total + part_size overflows USize", part_size > USIZE_MAX - total);
+
+        total += part_size;
+    }
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(total + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(total + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    USize write = 0;
+
+    for (USize i = 0; i < count; ++i) {
+        USize const part_size = char_length(parts[i]);
+
+        for (USize j = 0; j < part_size; ++j) {
+            buffer[write + j] = parts[i][j];
+        }
+
+        write += part_size;
+
+        if (i + 1 < count) {
+            for (USize j = 0; j < separator_size; ++j) {
+                buffer[write + j] = separator[j];
+            }
+
+            write += separator_size;
+        }
+    }
+
+    buffer[total] = '\0';
+
+    trace_log_pop();
+
+    return buffer;
+}
+//-----------------------------------------------------------------------------------------------------------------------------
+// === Public API ===
+//-----------------------------------------------------------------------------------------------------------------------------
+#ifdef ARENA_IMPLEMENTATION
+void char_alloc_add_1(char **const self, char const *const data, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_4(self, char_length(*self), data, char_length(data), self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_2(char **const self, char const *const data, USize const data_size, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_4(self, char_length(*self), data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_3(char **const self, USize const self_size, char const *const data, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_4(self, self_size, data, char_length(data), self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_4(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    _char_add(self, self_size, data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_1(char **const self, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_first_2(self, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_2(char **const self, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_2(self, data, data_size, 0, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_3(char **const self, USize const self_size, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_4(self, self_size, data, char_length(data), 0, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_4(char **const self, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_4(self, self_size, data, data_size, 0, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_1(char **const self, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_2(self, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_2(char **const self, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_4(self, char_length(*self), data, data_size, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_3(char **const self, USize const self_size, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_4(self, self_size, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    USize const self_index = self_size > 0 ? self_size - 1 : 0;
+
+    char_alloc_add_4(self, self_size, data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_fixed_1(char *const self, USize const self_capacity, char const *const data, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_fixed_4(self, self_capacity, char_length(self), data, char_length(data), self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_fixed_4(self, self_capacity, char_length(self), data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_fixed_4(self, self_capacity, self_size, data, char_length(data), self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    _char_add_fixed(self, self_capacity, self_size, data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_fixed_1(char *const self, USize const self_capacity, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_first_fixed_2(self, self_capacity, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_first_fixed_4(self, self_capacity, char_length(self), data, data_size, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_first_fixed_2(self, self_capacity, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_first_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_fixed_4(self, self_capacity, self_size, data, data_size, 0, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_fixed_1(char *const self, USize const self_capacity, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_fixed_2(self, self_capacity, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_fixed_4(self, self_capacity, char_length(self), data, data_size, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_add_last_fixed_4(self, self_capacity, self_size, data, char_length(data), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    USize const self_index = self_size > 0 ? self_size - 1 : 0;
+
+    char_alloc_add_fixed_4(self, self_capacity, self_size, data, data_size, self_index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_delete(char *const self, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    allocator_release(self, allocator);
+
+    trace_log_pop();
+}
+
+char* char_alloc_from_numbers_int_1(ISize const number, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_from_numbers_int_2(number, 0, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_from_numbers_int_2(ISize const number, U8 const padding, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_from_numbers_int(number, padding, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_from_numbers_uint_1(USize const number, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_from_numbers_uint_2(number, 0, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_from_numbers_uint_2(USize const number, U8 const padding, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_from_numbers_uint(number, padding, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_join_1(char const *const *const parts, USize const count, char const *const separator, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_join_2(parts, count, separator, char_length(separator), allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_join_2(char const *const *const parts, USize const count, char const *const separator, USize const separator_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_join(parts, count, separator, separator_size, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_replace_1(char const *const self, char const *const find, char const *const replace, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_new_replace_2(self, char_length(self), find, char_length(find), replace, char_length(replace), allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_replace_2(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_replace(self, self_size, find, find_size, replace, replace_size, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+void char_alloc_move(char **const self, char **const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    _char_move(self, data, allocator);
+
+    trace_log_pop();
+}
+
+char* char_alloc_new_1(USize const size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_non_value_uint(LOG_METADATA, "size", size);
+
+    char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_2(char const *const data, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_new_3(data, char_length(data), allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_3(char const *const data, USize const data_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new(data, data_size, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_from_trim_1(char *const self, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_from_trim_2(self, char_length(self), allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_from_trim_2(char *const self, USize const self_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_from_trim(self, self_size, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_slice_1(char const *const self, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_new_slice_2(self, char_length(self), self_index, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_slice_2(char const *const self, USize const self_size, USize const self_index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_slice(self, self_size, self_index, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_slice_range_1(char const *const self, USize const self_from, USize const self_to, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_slice_range(self, char_length(self), self_from, self_to, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_new_slice_range_2(char const *const self, USize const self_size, USize const self_from, USize const self_to, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_new_slice_range(self, self_size, self_from, self_to, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+void char_alloc_remove_1(char **const self, USize const index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char_alloc_remove_2(self, char_length(*self), index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_remove_2(char **const self, USize const self_size, USize const index, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    _char_remove(self, self_size, index, allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_trim_1(char **const self, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", (void*) *self);
+
+    char_alloc_trim_2(self, char_length(*self), allocator);
+
+    trace_log_pop();
+}
+
+void char_alloc_trim_2(char **const self, USize const self_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", (void*) *self);
+
+    char *const buffer = *self;
+
+    *self = char_alloc_from_trim_2(*self, self_size, allocator);
+
+    allocator_release(buffer, allocator);
+
+    trace_log_pop();
+}
+
+char* char_alloc_repeat_1(char *const data, USize const count, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_repeat_2(data, char_length(data), count, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_repeat_2(char *const data, USize const data_size, USize const count, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_repeat(data, data_size, count, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_split_1(char const *const self, char const *const delimiter, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_split_2(self, char_length(self), delimiter, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_split_2(char const *const self, USize const self_size, char const *const delimiter, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_alloc_split_3(self, self_size, delimiter, char_length(delimiter), allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_alloc_split_3(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = _char_split(self, self_size, delimiter, delimiter_size, allocator);
+
+    trace_log_pop();
+
+    return buffer;
+}
+#endif // ARENA_IMPLEMENTATION
+//-----------------------------------------------------------------------------------------------------------------------------
+void char_add_1(char **const self, char const *const data, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_2(self, data, char_length(data), self_index);
+
+    trace_log_pop();
+}
+
+void char_add_2(char **const self, char const *const data, USize const data_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_4(self, char_length(*self), data, data_size, self_index);
+
+    trace_log_pop();
+}
+
+void char_add_3(char **const self, USize const self_size, char const *const data, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_4(self, self_size, data, char_length(data), self_index);
+
+    trace_log_pop();
+}
+
+void char_add_4(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    _char_add(self, self_size, data, data_size, self_index, nullptr);
+#else
+    _char_add(self, self_size, data, data_size, self_index);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+void char_add_first_1(char **const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_2(self, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_first_2(char **const self, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_4(self, char_length(*self), data, data_size);
+
+    trace_log_pop();
+}
+
+void char_add_first_3(char **const self, USize const self_size, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_4(self, self_size, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_first_4(char **const self, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_4(self, self_size, data, data_size, 0);
+
+    trace_log_pop();
+}
+
+void char_add_last_1(char **const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_last_2(self, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_last_2(char **const self, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const self_length = char_length(*self);
+
+    char_add_2(self, data, data_size, self_length > 0 ? self_length - 1 : 0);
+
+    trace_log_pop();
+}
+
+void char_add_last_3(char **const self, USize const self_size, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_last_4(self, self_size, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const self_index = self_size > 0 ? self_size - 1 : 0;
+
+    char_add_4(self, self_size, data, data_size, self_index);
+
+    trace_log_pop();
+}
+
+void char_add_fixed_1(char *const self, USize const self_capacity, char const *const data, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_fixed_2(self, self_capacity, data, char_length(data), self_index);
+
+    trace_log_pop();
+}
+
+void char_add_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_fixed_4(self, self_capacity, char_length(self), data, data_size, self_index);
+
+    trace_log_pop();
+}
+
+void char_add_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_fixed_4(self, self_capacity, self_size, data, char_length(data), self_index);
+
+    trace_log_pop();
+}
+
+void char_add_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    _char_add_fixed(self, self_capacity, self_size, data, data_size, self_index, nullptr);
+#else
+    _char_add_fixed(self, self_capacity, self_size, data, data_size, self_index);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+void char_add_first_fixed_1(char *const self, USize const self_capacity, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_fixed_2(self, self_capacity, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_first_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_fixed_4(self, self_capacity, char_length(self), data, data_size);
+
+    trace_log_pop();
+}
+
+void char_add_first_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_first_fixed_4(self, self_capacity, self_size, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_first_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_fixed_4(self, self_capacity, self_size, data, data_size, 0);
+
+    trace_log_pop();
+}
+
+void char_add_last_fixed_1(char *const self, USize const self_capacity, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_last_fixed_2(self, self_capacity, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_last_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_last_fixed_4(self, self_capacity, char_length(self), data, data_size);
+
+    trace_log_pop();
+}
+
+void char_add_last_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_add_last_fixed_4(self, self_capacity, self_size, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const self_index = self_size > 0 ? self_size - 1 : 0;
+
+    char_add_fixed_4(self, self_capacity, self_size, data, data_size, self_index);
+
+    trace_log_pop();
+}
+
+char char_at(char const *const self, USize const index) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    USize const self_size = char_length(self);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self_size", self_size, "index >= self_size", index >= self_size);
+
+    char const value = (char) self[index];
+
+    trace_log_pop();
+
+    return value;
+}
+
+bool char_check_number(char const c) {
+    return c >= '0' && c <= '9';
+}
+
+void char_clear_1(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+    char_clear_2(self, char_length(self));
+
+    trace_log_pop();
+}
+
+void char_clear_2(char *const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+
+    memory_set(self, self_size, '\0');
+
+    trace_log_pop();
+}
+
+bool char_compare_equal_1(char const *const char_1, char const *const char_2) {
+    trace_log_push(LOG_METADATA);
+
+    bool const match = char_compare_equal_2(char_1, char_length(char_1), char_2, char_length(char_2));
+
+    trace_log_pop();
+
+    return match;
+}
+
+bool char_compare_equal_2(char const *const char_1, USize const char_1_size, char const *const char_2, USize const char_2_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_non_value_uint(LOG_METADATA, "char_1_size", char_1_size);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+    error_check_non_value_uint(LOG_METADATA, "char_2_size", char_2_size);
+
+    bool equal = true;
+
+    if (char_1_size == char_2_size) {
+        for (USize i = 0; i < char_1_size; ++i) {
+            if (char_1[i] != char_2[i]) {
+                equal = false;
+
+                break;
+            }
+        }
+    }
+    else {
+        equal = false;
+    }
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_equal_comptime_1(char const *const char_1, char const *const char_2) {
+    trace_log_push(LOG_METADATA);
+
+    bool const equal = char_compare_equal_comptime_2(char_1, char_length(char_1), char_2, char_length(char_2));
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_equal_comptime_2(char const *const char_1, USize const char_1_size, char const *const char_2, USize const char_2_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+
+    if (char_1_size != char_2_size) {
+        trace_log_pop();
+
+        return false;
+    }
+
+    U8 diff = 0;
+
+    for (USize i = 0; i < char_1_size; i += 1) {
+        diff |= (U8) (char_1[i] ^ char_2[i]);
+    }
+
+    bool const equal = diff == 0;
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_iequal_1(char const *const char_1, char const *const char_2) {
+    trace_log_push(LOG_METADATA);
+
+    bool const equal = char_compare_iequal_2(char_1, char_length(char_1), char_2, char_length(char_2));
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_iequal_2(char const *const char_1, USize const char_1_size, char const *const char_2, USize const char_2_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_non_value_uint(LOG_METADATA, "char_1_size", char_1_size);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+    error_check_non_value_uint(LOG_METADATA, "char_2_size", char_2_size);
+
+    bool equal = true;
+
+    if (char_1_size == char_2_size) {
+        for (USize i = 0; i < char_1_size; ++i) {
+            if (char_to_lower(char_1[i]) != char_to_lower(char_2[i])) {
+                equal = false;
+
+                break;
+            }
+        }
+    }
+    else {
+        equal = false;
+    }
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_iequal_comptime_1(char const *const char_1, char const *const char_2) {
+    trace_log_push(LOG_METADATA);
+
+    bool const equal = char_compare_iequal_comptime_2(char_1, char_length(char_1), char_2, char_length(char_2));
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_compare_iequal_comptime_2(char const *const char_1, USize const char_1_size, char const *const char_2, USize const char_2_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+
+    if (char_1_size != char_2_size) {
+        trace_log_pop();
+
+        return false;
+    }
+
+    U8 diff = 0;
+
+    for (USize i = 0; i < char_1_size; i += 1) {
+        diff |= (U8) (char_to_lower(char_1[i]) ^ char_to_lower(char_2[i]));
+    }
+
+    bool const equal = diff == 0;
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_contains_1(char const *const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    bool const found = char_find_exists_1(self, data);
+
+    trace_log_pop();
+
+    return found;
+}
+
+bool char_contains_2(char const *const self, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    bool const found = char_find_exists_3(self, self_size, data, data_size);
+
+    trace_log_pop();
+
+    return found;
+}
+
+void char_copy_1(char *const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_copy_2(self, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_copy_2(char *const self, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    //for (USize i = 0; i < data_size; ++i) {
+    //    self[i] = data[i];
+    //}
+
+    memory_copy_1((void*) self, (void*) data, data_size);
+
+    trace_log_pop();
+}
+
+void char_copy_3(char *const self, USize const self_capacity, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "self_capacity", self_capacity, "data_size >= self_capacity", data_size >= self_capacity);
+
+    memory_copy_2((void*) self, self_capacity, (void*) data, data_size);
+
+    trace_log_pop();
+}
+
+void char_copy_truncate(char *const self, USize const self_capacity, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
+
+    USize length = 0;
+
+    if (data != nullptr) {
+        for (; data[length] != '\0' && length + 1 < self_capacity; length += 1) {
+            self[length] = data[length];
+        }
+    }
+
+    self[length] = '\0';
+
+    trace_log_pop();
+}
+
+void char_delete(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    allocator_release(self, nullptr);
+#else
+    allocator_release(self);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+bool char_empty(char const *const self) {
+    trace_log_push(LOG_METADATA);
+
+    bool const empty = self == nullptr || *self == '\0';
+
+    trace_log_pop();
+
+    return empty;
+}
+
+bool char_ends_with_1(char const *const self, char const *const suffix) {
+    trace_log_push(LOG_METADATA);
+
+    bool const ends = char_ends_with_2(self, char_length(self), suffix, char_length(suffix));
+
+    trace_log_pop();
+
+    return ends;
+}
+
+bool char_ends_with_2(char const *const self, USize const self_size, char const *const suffix, USize const suffix_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "suffix", (void*) suffix);
+
+    bool ends = suffix_size <= self_size;
+
+    if (ends) {
+        USize const offset = self_size - suffix_size;
+
+        for (USize i = 0; i < suffix_size; ++i) {
+            if (self[offset + i] != suffix[i]) {
+                ends = false;
+
+                break;
+            }
+        }
+    }
+
+    trace_log_pop();
+
+    return ends;
+}
+
+bool char_equal_1(char const *const char_1, char const *const char_2) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+
+    USize const char_1_size = char_length(char_1);
+    USize const char_2_size = char_length(char_2);
+
+    bool const equal = (char_1_size == char_2_size) && (char_1_size == 0 || char_compare_equal_2(char_1, char_1_size, char_2, char_2_size));
+
+    trace_log_pop();
+
+    return equal;
+}
+
+bool char_equal_2(char const *const char_1, USize const char_1_size, char const *const char_2, USize const char_2_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "char_1", (void*) char_1);
+    error_check_null(LOG_METADATA, "char_2", (void*) char_2);
+
+    bool const equal = (char_1_size == char_2_size) && (char_1_size == 0 || char_compare_equal_2(char_1, char_1_size, char_2, char_2_size));
+
+    trace_log_pop();
+
+    return equal;
+}
+
+void char_erase_1(char *const self, USize const self_from, USize const self_to) {
+    trace_log_push(LOG_METADATA);
+
+    char_erase_2(self, char_length(self), self_from, self_to);
+
+    trace_log_pop();
+}
+
+void char_erase_2(char *const self, USize const self_size, USize const self_from, USize const self_to) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_from", self_from, "self_size", self_size, "self_from >= self_size", self_from >= self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_to", self_to, "self_size", self_size, "self_to >= self_size", self_to >= self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_from", self_from, "self_to", self_to, "self_from > self_to", self_from > self_to);
+
+    for (USize i = self_to + 1; i < self_size; ++i) {
+        self[self_from + (i - self_to - 1)] = self[i];
+    }
+
+    for (USize i = self_size - (self_to - self_from + 1); i < self_size; ++i) {
+        self[i] = '\0';
+    }
+
+    trace_log_pop();
+}
+
+void char_fill(char *const self, USize const self_size, char const c) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    memory_set(self, self_size, c);
+
+    trace_log_pop();
+}
+
+USize char_find_1(char const *const self, USize const self_index, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_2(self, self_index, data, char_length(data));
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_2(char const *const self, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_3(self, char_length(self), self_index, data, char_length(data));
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_3(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    USize index = CHAR_NPOS;
+    USize data_index = 0;
+    bool match = false;
+
+    for (USize i = 0; self_index + i < self_size; ++i) {
+        if (self[self_index + i] == data[data_index]) {
+            for (USize j = self_index + i; data_index < data_size && j < self_size; ++j) {
+                if (self[j] == data[data_index]) {
+                    if (!match) {
+                        match = true;
+                    }
+
+                    data_index += 1;
+                }
+                else {
+                    data_index = 0;
+
+                    match = false;
+
+                    break;
+                }
+            }
+
+            if (data_index < data_size) {
+                data_index = 0;
+
+                match = false;
+            }
+        }
+        else {
+            data_index = 0;
+        }
+
+        if (match) {
+            index = self_index + i;
+
+            break;
+        }
+    }
+
+    trace_log_pop();
+
+    return index;
+}
+
+USize char_find_first_1(char const *const self, char const *const set) {
+    trace_log_push(LOG_METADATA);
+
+    USize const index = char_find_first_2(self, char_length(self), set, char_length(set));
+
+    trace_log_pop();
+
+    return index;
+}
+
+USize char_find_first_2(char const *const self, USize const self_size, char const *const set, USize const set_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "set", (void*) set);
+    error_check_non_value_uint(LOG_METADATA, "set_size", set_size);
+
+    USize index = CHAR_NPOS;
+
+    for (USize i = 0; i < self_size; ++i) {
+        for (USize j = 0; j < set_size; ++j) {
+            if (self[i] == set[j]) {
+                index = i;
+
+                break;
+            }
+        }
+
+        if (index != CHAR_NPOS) {
+            break;
+        }
+    }
+
+    trace_log_pop();
+
+    return index;
+}
+
+USize char_find_count_1(char const *const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_count_2(self, data, char_length(data));
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_count_2(char const *const self, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_count_3(self, char_length(self), data, data_size);
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_count_3(char const *const self, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    USize data_index = 0;
+    bool match = false;
+    USize count = 0;
+
+    for (USize i = 0; i < self_size; ++i) {
+        if (self[i] == data[data_index]) {
+            for (USize j = 0; j < data_size; ++j) {
+                if (i + j < self_size) {
+                    if (self[i + j] == data[data_index]) {
+                        if (!match) {
+                            match = true;
+                        }
+
+                        data_index += 1;
+                    }
+                    else {
+                        data_index = 0;
+
+                        match = false;
+
+                        break;
+                    }
+                }
+                else {
+                    match = false;
+
+                    break;
+                }
+            }
+
+            if (match) {
+                count += 1;
+
+                match = false;
+            }
+        }
+        else {
+            data_index = 0;
+        }
+    }
+
+    trace_log_pop();
+
+    return count;
+}
+
+bool char_find_exists_1(char const *const self, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    bool const match = char_find_exists_2(self, data, char_length(data));
+
+    trace_log_pop();
+
+    return match;
+}
+
+bool char_find_exists_2(char const *const self, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    bool const match = char_find_exists_3(self, char_length(self), data, data_size);
+
+    trace_log_pop();
+
+    return match;
+}
+
+bool char_find_exists_3(char const *const self, USize const self_size, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    USize data_index = 0;
+    bool match = false;
+
+    for (USize i = 0; i < self_size; ++i) {
+        if (self[i] == data[data_index]) {
+            for (USize j = 0; j < data_size; ++j) {
+                if (i + j < self_size) {
+                    if (self[i + j] == data[data_index]) {
+                        if (!match) {
+                            match = true;
+                        }
+
+                        data_index += 1;
+                    }
+                    else {
+                        data_index = 0;
+
+                        match = false;
+
+                        break;
+                    }
+                }
+                else {
+                    match = false;
+
+                    break;
+                }
+            }
+
+            if (match) {
+                trace_log_pop();
+
+                return true;
+            }
+        }
+        else {
+            data_index = 0;
+        }
+    }
+
+    trace_log_pop();
+
+    return match;
+}
+
+USize char_find_reverse_1(char const *const self, USize const self_index, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_reverse_2(self, self_index, data, char_length(data));
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_reverse_2(char const *const self, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_find_reverse_3(self, char_length(self), self_index, data, data_size);
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_find_reverse_3(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    USize const data_last = data_size - 1;
+    USize const self_last = self_size - 1;
+
+    USize index = CHAR_NPOS;
+    bool match = false;
+
+    for (USize i = self_last + 1; i-- > self_index; ) {
+        if (self[i] == data[data_last]) {
+            bool full = true;
+            USize k = i;
+
+            for (USize j = data_last + 1; j-- > 0; ) {
+                if (self[k] != data[j]) {
+                    full = false;
+
+                    break;
+                }
+
+                if (j == 0) {
+                    break;
+                }
+
+                if (k == 0) {
+                    full = false;
+
+                    break;
+                }
+
+                k -= 1;
+            }
+
+            if (full && k >= self_index) {
+                match = true;
+                index = k;
+            }
+        }
+
+        if (match) {
+            break;
+        }
+    }
+
+    trace_log_pop();
+
+    return index;
+}
+
+char* char_find_slice_1(char const *const self, USize const self_index, char const c) {
+    trace_log_push(LOG_METADATA);
+
+    char const *const buffer = char_find_slice_2(self, char_length(self), self_index, c);
+
+    trace_log_pop();
+
+    return (char*) buffer;
+}
+
+char* char_find_slice_2(char const *const self, USize const self_size, USize const self_index, char const c) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index >= self_size", self_index >= self_size);
+
+    char const *const buffer = strchr(&self[self_index], c);
+
+    trace_log_pop();
+
+    return (char*) buffer;
+}
+
+char* char_find_slice_3(char const *const self, USize const self_index, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char const *const buffer = char_find_slice_5(self, char_length(self), self_index, data, char_length(data));
+
+    trace_log_pop();
+
+    return (char*) buffer;
+}
+
+char* char_find_slice_4(char const *const self, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    char const *const buffer = char_find_slice_5(self, char_length(self), self_index, data, data_size);
+
+    trace_log_pop();
+
+    return (char*) buffer;
+}
+
+char* char_find_slice_5(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index >= self_size", self_index >= self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "data_size", data_size, "data_size > self_size - self_index", data_size > self_size - self_index);
+
+    char const *const buffer = strstr(&self[self_index], data);
+
+    trace_log_pop();
+
+    return (char*) buffer;
+}
+
+void char_from_bytes_human_1(char *const self, USize const self_capacity, USize const bytes) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
+
+    if (bytes < 1024) {
+        char_format(self, self_capacity, "%llu B", (unsigned long long) bytes);
+
+        trace_log_pop();
+
+        return;
+    }
+
+    char const *const units[] = { "K", "M", "G", "T", "P" };
+    FSize value               = (FSize) bytes / 1024.0;
+    USize unit                = 0;
+
+    while (value >= 1024.0 && unit + 1 < 5) {
+        value /= 1024.0;
+        unit += 1;
+    }
+
+    char_format(self, self_capacity, "%.1f %s", value, units[unit]);
+
+    trace_log_pop();
+}
+
+char char_from_number(U8 const number) {
+    if (number <= 9) {
+        return '0' + number;
+    }
+
+    return '\0';
+}
+
+void char_from_numbers_float_1(char *const self, USize const self_size, FSize const number) {
+    trace_log_push(LOG_METADATA);
+
+    char_from_numbers_float_2(self, self_size, number, _CHAR_FROM_NUMBERS_F_PRECISION_DEFAULT);
+
+    trace_log_pop();
+}
+
+void char_from_numbers_float_2(char *const self, USize const self_size, FSize const number, U8 const precision) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "precision", precision, "FSIZE_DIGITS_MAX", FSIZE_DIGITS_MAX, "precision > FSIZE_DIGITS_MAX", precision > FSIZE_DIGITS_MAX);
+
+    bool const negative = number < 0;
+    FSize const magnitude = negative ? math_negate_f(number) : number;
+
+    USize self_index = 0;
+
+    if (negative) {
+        self[0] = '-';
+
+        self_index = 1;
+    }
+
+    char_from_numbers_uint_1(self + self_index, self_size - self_index, (USize) magnitude);
+
+    self_index = char_length(self);
+
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index + 1 + precision + CHAR_END_CHARACTER", self_index + 1 + precision + CHAR_END_CHARACTER, "self_size", self_size, "fractional digits do not fit in self_size", self_index + 1 + precision + CHAR_END_CHARACTER > self_size);
+
+    char_copy_2(self + self_index, ".", CHAR_STATIC_SIZE("."));
+
+    self_index += 1;
+
+    USize const scale = math_pow_u(10, precision);
+    FSize const fractional = magnitude - (FSize) (USize) magnitude;
+
+    USize fraction_digits = (USize) (fractional * (FSize) scale + 0.5);
+
+    if (fraction_digits >= scale) {
+        fraction_digits = scale - 1;
+    }
+
+    char_fill(self + self_index, precision, '0');
+
+    for (U8 i = 0; i < precision; ++i) {
+        self[self_index + precision - 1 - i] = (char) ((fraction_digits % 10) + '0');
+
+        fraction_digits /= 10;
+    }
+
+    self[self_index + precision] = '\0';
+
+    trace_log_pop();
+}
+
+void char_from_numbers_int_1(char *const self, USize const self_size, ISize const number) {
+    trace_log_push(LOG_METADATA);
+
+    char_from_numbers_int_2(self, self_size, number, 0);
+
+    trace_log_pop();
+}
+
+void char_from_numbers_int_2(char *const self, USize const self_size, ISize const number, U8 const padding) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "ISIZE_DIGITS_MAX", ISIZE_DIGITS_MAX, "self_size <= ISIZE_DIGITS_MAX", self_size <= ISIZE_DIGITS_MAX);
+
+    bool const negative = number < 0;
+    USize const magnitude = negative ? (USize) -(number + 1) + 1 : (USize) number;
+    USize const sign = negative ? 1 : 0;
+
+    USize digits = 1;
+
+    for (USize n = magnitude; n >= 10; n /= 10) {
+        digits += 1;
+    }
+
+    if (negative) {
+        self[padding] = '-';
+    }
+
+    USize n = magnitude;
+
+    for (USize k = 0; k < digits; ++k) {
+        self[padding + sign + digits - 1 - k] = (char) ((n % 10) + '0');
+        n /= 10;
+    }
+
+    self[padding + sign + digits] = '\0';
+
+    trace_log_pop();
+}
+
+void char_from_numbers_uint_1(char *const self, USize const self_size, USize const number) {
+    trace_log_push(LOG_METADATA);
+
+    char_from_numbers_uint_2(self, self_size, number, 0);
+
+    trace_log_pop();
+}
+
+void char_from_numbers_uint_2(char *const self, USize const self_size, USize const number, U8 const padding) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+
+    USize digits = 1;
+
+    for (USize n = number; n >= 10; n /= 10) {
+        digits += 1;
+    }
+
+    USize n = number;
+
+    for (USize k = 0; k < digits; ++k) {
+        self[padding + digits - 1 - k] = (char) ((n % 10) + '0');
+        n /= 10;
+    }
+
+    self[padding + digits] = '\0';
+
+    trace_log_pop();
+}
+
+char* char_from_trim_1(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_from_trim_2(self, char_length(self));
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_from_trim_2(char *const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_from_trim(self, self_size, nullptr);
+#else
+    char *const buffer = _char_from_trim(self, self_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+bool char_glob_match_1(char const *const pattern, char const *const text) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "pattern", (void*) pattern);
+    error_check_null(LOG_METADATA, "text", (void*) text);
+
+    bool const matched = char_glob_match_2(pattern, char_length(pattern), text, char_length(text));
+
+    trace_log_pop();
+
+    return matched;
+}
+
+bool char_glob_match_2(char const *const pattern, USize const pattern_size, char const *const text, USize const text_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "pattern", (void*) pattern);
+    error_check_null(LOG_METADATA, "text", (void*) text);
+
+    USize pattern_index = 0;
+    USize text_index    = 0;
+    USize star_index    = 0;
+    USize match_index   = 0;
+    bool  has_star      = false;
+
+    while (text_index < text_size) {
+        if (pattern_index < pattern_size && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])) {
+            pattern_index += 1;
+            text_index += 1;
+        } else if (pattern_index < pattern_size && pattern[pattern_index] == '*') {
+            has_star = true;
+            star_index = pattern_index;
+            match_index = text_index;
+            pattern_index += 1;
+        } else if (has_star) {
+            pattern_index = star_index + 1;
+            match_index += 1;
+            text_index = match_index;
+        } else {
+            trace_log_pop();
+
+            return false;
+        }
+    }
+
+    while (pattern_index < pattern_size && pattern[pattern_index] == '*') {
+        pattern_index += 1;
+    }
+
+    bool const matched = pattern_index == pattern_size;
+
+    trace_log_pop();
+
+    return matched;
+}
+
+bool char_is_alpha(char const c) {
+    return char_is_lower(c) || char_is_upper(c);
+}
+
+bool char_is_lower(char const c) {
+    return c >= 'a' && c <= 'z';
+}
+
+bool char_is_number(char const c) {
+    return c >= '0' && c <= '9';
+}
+
+bool char_is_upper(char const c) {
+    return c >= 'A' && c <= 'Z';
+}
+
+bool char_is_whitespace(char const c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+char* char_join_1(char const *const *const parts, USize const count, char const *const separator) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_join_2(parts, count, separator, char_length(separator));
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_join_2(char const *const *const parts, USize const count, char const *const separator, USize const separator_size) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_join(parts, count, separator, separator_size, nullptr);
+#else
+    char *const buffer = _char_join(parts, count, separator, separator_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+USize char_length(char const *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    USize const length = strlen((char*) self);
+
+    //while (self[length] != '\0') {
+    //    length += 1;
+    //}
+
+    trace_log_pop();
+
+    return length;
+}
+
+void char_lower_1(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+    char_lower_2(self, char_length(self));
+
+    trace_log_pop();
+}
+
+void char_lower_2(char *const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    for (USize i = 0; i < self_size; ++i) {
+        self[i] = char_to_lower(self[i]);
+    }
+
+    trace_log_pop();
+}
+
+void char_move(char **const self, char **const data) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    _char_move(self, data, nullptr);
+#else
+    _char_move(self, data);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+char* char_new_1(USize const size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_non_value_uint(LOG_METADATA, "size", size);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER, nullptr);
+#else
+    char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_2(char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_3(data, char_length(data));
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_3(char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new(data, data_size, nullptr);
+#else
+    char *const buffer = _char_new(data, data_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_from_numbers_int_1(ISize const number) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_from_numbers_int_2(number, 0);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_from_numbers_int_2(ISize const number, U8 const padding) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new_from_numbers_int(number, padding, nullptr);
+#else
+    char *const buffer = _char_new_from_numbers_int(number, padding);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_from_numbers_uint_1(USize const number) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_from_numbers_uint_2(number, 0);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_from_numbers_uint_2(USize const number, U8 const padding) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new_from_numbers_uint(number, padding, nullptr);
+#else
+    char *const buffer = _char_new_from_numbers_uint(number, padding);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_replace_1(char const *const self, char const *const find, char const *const replace) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_replace_2(self, char_length(self), find, char_length(find), replace, char_length(replace));
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_replace_2(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new_replace(self, self_size, find, find_size, replace, replace_size, nullptr);
+#else
+    char *const buffer = _char_new_replace(self, self_size, find, find_size, replace, replace_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_slice_1(char const *const self, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_slice_2(self, char_length(self), self_index);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_slice_2(char const *const self, USize const self_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new_slice(self, self_size, self_index, nullptr);
+#else
+    char *const buffer = _char_new_slice(self, self_size, self_index);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_slice_range_1(char const *const self, USize const self_from, USize const self_to) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_new_slice_range_2(self, char_length(self), self_from, self_to);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_new_slice_range_2(char const *const self, USize const self_size, USize const self_from, USize const self_to) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_new_slice_range(self, self_size, self_from, self_to, nullptr);
+#else
+    char *const buffer = _char_new_slice_range(self, self_size, self_from, self_to);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+void char_remove_1(char **const self, USize const index) {
+    trace_log_push(LOG_METADATA);
+
+    char_remove_2(self, char_length(*self), index);
+
+    trace_log_pop();
+}
+
+void char_remove_2(char **const self, USize const self_size, USize const index) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    _char_remove(self, self_size, index, nullptr);
+#else
+    _char_remove(self, self_size, index);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+void char_trim_1(char **const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", (void*) *self);
+
+    char_trim_2(self, char_length(*self));
+
+    trace_log_pop();
+}
+
+void char_trim_2(char **const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "*self", (void*) *self);
+
+    char *const buffer = *self;
+
+    *self = char_from_trim_2(*self, self_size);
+
+#ifdef ARENA_IMPLEMENTATION
+    allocator_release(buffer, nullptr);
+#else
+    allocator_release(buffer);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+}
+
+char* char_repeat_1(char *const data, USize const count) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_repeat_2(data, char_length(data), count);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_repeat_2(char *const data, USize const data_size, USize const count) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_repeat(data, data_size, count, nullptr);
+#else
+    char *const buffer = _char_repeat(data, data_size, count);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+void char_replace_1(char *const self, USize const self_index, char const *const data) {
+    trace_log_push(LOG_METADATA);
+
+    char_replace_2(self, self_index, data, char_length(data));
+
+    trace_log_pop();
+}
+
+void char_replace_2(char *const self, USize const self_index, char const *const data, USize const data_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    for (USize i = 0; i < data_size; ++i) {
+        self[self_index + i] = data[i];
+    }
+
+    self[self_index + data_size] = '\0';
+
+    trace_log_pop();
+}
+
+void char_reverse_1(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+    char_reverse_2(self, char_length(self));
+
+    trace_log_pop();
+}
+
+void char_reverse_2(char *const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    for (USize i = 0; i < self_size / 2; ++i) {
+        char const temp = self[i];
+
+        self[i] = self[self_size - 1 - i];
+        self[self_size - 1 - i] = temp;
+    }
+
+    trace_log_pop();
+}
+
+char* char_slice_1(char const *const self, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_slice_2(self, char_length(self), self_index);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_slice_2(char const *const self, USize const self_size, USize const self_index) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
+
+    trace_log_pop();
+
+    return (char*) self + self_index;
+}
+
+char* char_split_1(char const *const self, char const *const delimiter) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_split_2(self, char_length(self), delimiter);
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_split_2(char const *const self, USize const self_size, char const *const delimiter) {
+    trace_log_push(LOG_METADATA);
+
+    char *const buffer = char_split_3(self, self_size, delimiter, char_length(delimiter));
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+char* char_split_3(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size) {
+    trace_log_push(LOG_METADATA);
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = _char_split(self, self_size, delimiter, delimiter_size, nullptr);
+#else
+    char *const buffer = _char_split(self, self_size, delimiter, delimiter_size);
+#endif // ARENA_IMPLEMENTATION
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+bool char_split_next(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size, USize *const index, USize *const token_from, USize *const token_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+    error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
+    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
+    error_check_null(LOG_METADATA, "index", (void*) index);
+    error_check_null(LOG_METADATA, "token_from", (void*) token_from);
+    error_check_null(LOG_METADATA, "token_size", (void*) token_size);
+
+    if (*index == CHAR_NPOS) {
+        trace_log_pop();
+
+        return false;
+    }
+
+    USize const found = char_find_3(self, self_size, *index, delimiter, delimiter_size);
+
+    *token_from = *index;
+
+    if (found == CHAR_NPOS) {
+        *token_size = self_size - *index;
+        *index = CHAR_NPOS;
+    }
+    else {
+        *token_size = found - *index;
+        *index = found + delimiter_size;
+    }
+
+    trace_log_pop();
+
+    return true;
+}
+
+bool char_starts_with_1(char const *const self, char const *const prefix) {
+    trace_log_push(LOG_METADATA);
+
+    bool const starts = char_starts_with_2(self, char_length(self), prefix, char_length(prefix));
+
+    trace_log_pop();
+
+    return starts;
+}
+
+bool char_starts_with_2(char const *const self, USize const self_size, char const *const prefix, USize const prefix_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "prefix", (void*) prefix);
+
+    bool starts = prefix_size <= self_size;
+
+    if (starts) {
+        for (USize i = 0; i < prefix_size; ++i) {
+            if (self[i] != prefix[i]) {
+                starts = false;
+
+                break;
+            }
+        }
+    }
+
+    trace_log_pop();
+
+    return starts;
+}
+
+U8 char_raw_to_hex(char const c) {
+    if (c >= '0' && c <= '9') { return (U8) (c - '0'); }
+    if (c >= 'a' && c <= 'f') { return (U8) (c - 'a' + 10); }
+    if (c >= 'A' && c <= 'F') { return (U8) (c - 'A' + 10); }
+
+    return 0xFF;
+}
+
+char char_to_lower(char const c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (char) (c + ('a' - 'A'));
+    }
+
+    return c;
+}
+
+U8 char_to_number(char const number) {
+    if (number >= '0' && number <= '9') {
+        return number - '0';
+    }
+
+    return 0xFF;
+}
+
+FSize char_to_numbers_float_1(char const *const number) {
+    trace_log_push(LOG_METADATA);
+
+    FSize const value = char_to_numbers_float_2(number, char_length(number));
+
+    trace_log_pop();
+
+    return value;
+}
+
+FSize char_to_numbers_float_2(char const *const number, USize const number_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "number", (void*) number);
+
+    bool fraction_found = false;
+    bool negation_found = false;
+
+    USize exponent = 0;
+    USize fraction = 0;
+
+    U8 fraction_count = 0;
+
+    FSize numbers_f = 0;
+
+    for (USize i = 0; i < number_size; ++i) {
+        if (char_is_number(number[i])) {
+            if (fraction_found) {
+                fraction = fraction * 10 + (number[i] - '0');
+
+                fraction_count += 1;
+            }
+            else {
+                exponent = exponent * 10 + (number[i] - '0');
+            }
+        }
+        else if (number[i] == '.') {
+            fraction_found = true;
+        }
+        else if (number[i] == '-') {
+            negation_found = true;
+        }
+        else {
+            error_check_wrong_value(LOG_METADATA, "number[i]", !char_is_number(number[i]));
+
+            break;
+        }
+    }
+
+    numbers_f += (FSize) exponent;
+
+    if (fraction_count > 0) {
+        numbers_f += (FSize) fraction / (FSize) math_pow_u(10, fraction_count);
+    }
+
+    if (negation_found) {
+        numbers_f = math_negate_f(numbers_f);
+    }
+
+    trace_log_pop();
+
+    return numbers_f;
+}
+
+ISize char_to_numbers_int_1(char const *const number) {
+    trace_log_push(LOG_METADATA);
+
+    ISize const value = char_to_numbers_int_2(number, char_length(number));
+
+    trace_log_pop();
+
+    return value;
+}
+
+ISize char_to_numbers_int_2(char const *const number, USize const number_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "number", (void*) number);
+    error_check_non_value_uint(LOG_METADATA, "number_size", number_size);
+
+    bool negation_found = false;
+    ISize numbers = 0;
+
+    for (USize i = 0; i < number_size; ++i) {
+        if (char_is_number(number[i])) {
+            numbers = numbers * 10 + (number[i] - '0');
+        }
+        else if (number[i] == '-') {
+            negation_found = true;
+        }
+        else {
+            error_check_wrong_value(LOG_METADATA, "number[i]", !char_is_number(number[i]));
+
+            break;
+        }
+    }
+
+    if (negation_found) {
+        numbers = math_negate_u(numbers);
+    }
+
+    trace_log_pop();
+
+    return numbers;
+}
+
+USize char_to_numbers_uint_1(char const *const number) {
+    trace_log_push(LOG_METADATA);
+
+    USize const value = char_to_numbers_uint_2(number, char_length(number));
+
+    trace_log_pop();
+
+    return value;
+}
+
+USize char_to_numbers_uint_2(char const *const number, USize const number_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "number", (void*) number);
+    error_check_non_value_uint(LOG_METADATA, "number_size", number_size);
+
+    USize numbers = 0;
+
+    for (USize i = 0; i < number_size; ++i) {
+        if (!char_is_number(number[i])) {
+            error_check_wrong_value(LOG_METADATA, "number[i]", !char_is_number(number[i]));
+
+            break;
+        }
+
+        numbers = numbers * 10 + (number[i] - '0');
+    }
+
+    trace_log_pop();
+
+    return numbers;
+}
+
+char char_to_upper(char const c) {
+    if (c >= 'a' && c <= 'z') {
+        return (char) (c - ('a' - 'A'));
+    }
+
+    return c;
+}
+
+bool char_try_to_number_f(char const *const value, FSize *const out) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "value", (void*) value);
+    error_check_null(LOG_METADATA, "out", (void*) out);
+
+    char *end = nullptr;
+
+    errno = 0;
+    FSize const parsed = (FSize) strtod(value, &end);
+
+    // (parsed == parsed) rejects NaN; (parsed - parsed == 0.0) rejects +/-inf.
+    bool const success = (errno == 0) && (end != value) && (*end == '\0') && (parsed == parsed) && (parsed - parsed == 0.0);
+
+    if (success) {
+        *out = parsed;
+    }
+
+    trace_log_pop();
+
+    return success;
+}
+
+bool char_try_to_number_i(char const *const value, ISize *const out) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "value", (void*) value);
+    error_check_null(LOG_METADATA, "out", (void*) out);
+
+    char *end = nullptr;
+
+    errno = 0;
+    ISize const parsed = (ISize) strtoll(value, &end, 10);
+    bool const success = (errno == 0) && (end != value) && (*end == '\0');
+
+    if (success) {
+        *out = parsed;
+    }
+
+    trace_log_pop();
+
+    return success;
+}
+
+bool char_try_to_number_u(char const *const value, USize *const out) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "value", (void*) value);
+    error_check_null(LOG_METADATA, "out", (void*) out);
+
+    char *end = nullptr;
+
+    errno = 0;
+    USize const parsed = (USize) strtoull(value, &end, 10);
+    bool success       = (errno == 0) && (end != value) && (*end == '\0');
+
+    // strtoull skips leading whitespace and silently negates a '-' (wrapping mod 2^64),
+    // so reject any '-' in the consumed span rather than only at index 0.
+    for (char const *scan = value; success && scan < end; scan += 1) {
+        if (*scan == '-') {
+            success = false;
+        }
+    }
+
+    if (success) {
+        *out = parsed;
+    }
+
+    trace_log_pop();
+
+    return success;
+}
+
+void char_upper_1(char *const self) {
+    trace_log_push(LOG_METADATA);
+
+    char_upper_2(self, char_length(self));
+
+    trace_log_pop();
+}
+
+void char_upper_2(char *const self, USize const self_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    for (USize i = 0; i < self_size; ++i) {
+        self[i] = char_to_upper(self[i]);
+    }
+
+    trace_log_pop();
+}
+
+char* char_wrap_1(char const *const self, USize const width) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    char *const wrapped = char_wrap_2(self, char_length(self), width);
+
+    trace_log_pop();
+
+    return wrapped;
+}
+
+char* char_wrap_2(char const *const self, USize const self_size, USize const width) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "width", width);
+
+    // Output never exceeds the input length: each word is preceded by exactly one
+    // separator byte (a space or a newline) that replaces the input whitespace run.
+    char *const out = char_new_1(self_size + CHAR_END_CHARACTER);
+
+    USize out_length  = 0;
+    USize line_length = 0;
+    USize index       = 0;
+
+    while (index < self_size) {
+        while (index < self_size && char_is_whitespace(self[index])) {
+            index += 1;
+        }
+
+        if (index >= self_size) {
+            break;
+        }
+
+        USize const word_start = index;
+
+        while (index < self_size && !char_is_whitespace(self[index])) {
+            index += 1;
+        }
+
+        USize const word_length = index - word_start;
+
+        if (line_length > 0 && line_length + 1 + word_length > width) {
+            out[out_length] = '\n';
+
+            out_length += 1;
+            line_length = 0;
+        } else if (line_length > 0) {
+            out[out_length] = ' ';
+
+            out_length += 1;
+            line_length += 1;
+        }
+
+        for (USize i = 0; i < word_length; i += 1) {
+            out[out_length + i] = self[word_start + i];
+        }
+
+        out_length += word_length;
+        line_length += word_length;
+    }
+
+    out[out_length] = '\0';
+
+    trace_log_pop();
+
+    return out;
+}
+
+void char_format(char *const self, USize const self_capacity, char const *const format, ...) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
+    error_check_null(LOG_METADATA, "format", (void*) format);
+
+    va_list args = DEFAULT_INITIALIZATION;
+
+    va_start(args, format);
+
+    vsnprintf(self, (size_t) self_capacity, format, args);
+
+    va_end(args);
+
+    trace_log_pop();
+}
+// @audited cfw style=f8880fcfe231 memsec=f8880fcfe231 test=f8880fcfe231 design=3d4222c71ef6

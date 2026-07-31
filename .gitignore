@@ -1,0 +1,14 @@
+# Build outputs
+/arbor
+/arbor.exe
+/arbor_test
+/arbor_test.exe
+*.o
+*.obj
+
+# CMake
+/build/
+
+# Fuzz/stress scratch (kept out of the tree)
+/corpus/
+crash-*
