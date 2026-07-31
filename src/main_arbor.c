@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
     argparse_flag(parser, nullptr, "--du", "Show directory sizes (recursive total of shown contents; implies --size).");
     argparse_flag(parser, "-t", "--mtime", "Show last-modified dates.");
     argparse_flag(parser, "-c", "--counts", "Show child counts on directories.");
-    argparse_flag(parser, "-F", "--classify", "Append '/' to directory names.");
+    argparse_flag(parser, "-F", "--classify", "Append '/' to directories and '@' to links.");
     argparse_flag(parser, "-r", "--reverse", "Reverse the sort order.");
     argparse_flag(parser, nullptr, "--no-summary", "Omit the trailing summary line.");
     argparse_flag(parser, nullptr, "--print0", "Separate paths-format entries with NUL instead of newline (xargs -0).");

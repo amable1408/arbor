@@ -650,7 +650,7 @@ int main(void) {
 
     log_init(log_config);
 
-    Test test = test_init("projects/software/arbor/test/test_all.c");
+    Test test = test_init("test/test_all.c");
 
     test_suite_begin(&test, "arbor");
     _test_file_metadata(&test);

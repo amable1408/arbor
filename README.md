@@ -4,36 +4,83 @@ A fast, dependency-free **directory-structure exporter** — a `tree`-style CLI 
 directory (names and hierarchy only, never file contents) and renders it to **8 formats**:
 box-drawing tree, Markdown, JSON, YAML, Mermaid, HTML, CSV, and a flat path list.
 
+Where `tree` stops at plain text, JSON, and XML, arbor adds Markdown, GitHub-rendered
+Mermaid, HTML, CSV, and YAML — plus it can build the tree from a path list on stdin
+(`git ls-files | arbor …`), sort names naturally, and treat Windows junctions safely.
+
 ```
 $ arbor src
 src
-├── main.c
 ├── util
 │   ├── log.c
 │   └── log.h
+├── main.c
 └── README.md
 
-2 directories, 4 files
+1 directory, 4 files
 ```
 
 ## Features
 
 - **8 output formats** — `-f tree|markdown|json|yaml|mermaid|html|csv|paths`.
-- **Filtering** — dotfiles (`-a`), glob include/exclude (`-e`/`-i`, path-aware when the glob
-  contains `/`), depth limit (`-L`), directories-only (`-d`), and `--prune` (drop empty dirs).
+- **Filtering** — dotfiles (`-a`), glob include/exclude (`-e`/`-i`, repeatable, path-aware when
+  the glob contains `/`), depth limit (`-L`), directories-only (`-d`), and `--prune` (drop empty dirs).
 - **Detail columns** — size (`-s`, human or `--bytes`), mtime (`-t`), child counts (`-c`),
   classify (`-F`, `/` for dirs and `@` for links), and `--du` recursive directory totals.
   `json`/`yaml`/`csv` carry `size`/`mtime` and `link`/`unreadable`/`cycle` state too.
 - **Colour** — `--color auto|always|never` and `--rainbow` (a distinct hue per depth level).
-- **Sorting** — `--sort name|size|mtime|ext` with natural, case-insensitive name order
-  (`file2` before `file10`), `-r` to reverse.
+- **Sorting** — directories first, then `--sort name|size|mtime|ext` with natural,
+  case-insensitive name order (`file2` before `file10`); `-r` to reverse.
 - **Symlink-safe** — links and directory junctions are leaves by default; `-l/--follow-symlinks`
   opts in, guarded against cycles (resolves reparse points on Windows, symlinks on POSIX).
 - **Path-list input** — `--from-file FILE` (`-` = stdin): build the tree from a newline list,
   e.g. `git ls-files | arbor --from-file -`. Every format and filter still applies.
 - **`--print0`** for `xargs -0`-friendly paths output.
+- **Output control** — write to a file (`-o FILE`), ASCII connectors (`--ascii`), plain
+  indent without connectors (`--no-lines`), and omit the trailing summary (`--no-summary`).
 
 Run `arbor --help` for the full flag list, `arbor --version` for the version.
+
+## Output examples
+
+Mermaid renders live on GitHub:
+
+```mermaid
+graph TD
+  n0["src"]
+  n0 --> n1
+  n1["util"]
+  n1 --> n2
+  n2["log.c"]
+  n1 --> n3
+  n3["log.h"]
+  n0 --> n4
+  n4["main.c"]
+  n0 --> n5
+  n5["README.md"]
+```
+
+JSON carries `size`/`mtime` and `link`/`unreadable`/`cycle` state when requested:
+
+```json
+{ "name": "src", "type": "directory", "children": [
+  { "name": "util", "type": "directory", "children": [
+    { "name": "log.c", "type": "file", "size": 20 },
+    { "name": "log.h", "type": "file", "size": 19 }
+  ] },
+  { "name": "main.c", "type": "file", "size": 26 },
+  { "name": "README.md", "type": "file", "size": 7 }
+] }
+```
+
+## Examples
+
+```sh
+arbor -s -t --sort size -r src       # sizes + dates, largest first
+arbor -f json -o tree.json src       # export JSON to a file
+arbor -L 2 -d src                    # directories only, two levels deep
+git ls-files | arbor --from-file -   # render tracked files as a tree
+```
 
 ## Building
 
@@ -46,7 +93,7 @@ make test       # build and run the unit suite (18 cases)
 
 # or with CMake
 cmake -B build && cmake --build build
-ctest --test-dir build
+(cd build && ctest)
 ```
 
 ## What's in `vendor/`
