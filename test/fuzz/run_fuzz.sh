@@ -13,7 +13,7 @@ if ! command -v clang >/dev/null 2>&1; then
 fi
 
 DEFS="-D_GNU_SOURCE -DARENA_IMPLEMENTATION -DMEMORY_NON_DANGLING_POINTER -DMEMORY_NON_GARBAGE_DATA"
-SRC="src/arbor.c $(find vendor/cfw -name '*.c' -not -path '*/test/*')"
+SRC="src/arbor.c $(find include -name '*.c' -not -path '*/test/*')"
 HARNESS=test/fuzz/fuzz_from_file.c
 
 CORPUS=/tmp/arbor_fuzz_corpus
@@ -24,7 +24,7 @@ printf 'deep/a/a/a/a\nwith space/f\n../escape\n'     > "$CORPUS/seed_paths"
 printf '"q",comma\n\ttab\n\xff\xfe bad\n/abs\n'      > "$CORPUS/seed_weird"
 
 clang -std=c23 -g -O1 -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer \
-    $DEFS -Ivendor/cfw $SRC "$HARNESS" -lm -o /tmp/arbor_fuzz || exit 1
+    $DEFS -Iinclude $SRC "$HARNESS" -lm -o /tmp/arbor_fuzz || exit 1
 
 cd "$RUNDIR" || exit 1
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

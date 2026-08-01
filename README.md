@@ -96,14 +96,14 @@ cmake -B build && cmake --build build
 (cd build && ctest)
 ```
 
-## What's in `vendor/`
+## What's in `include/`
 
 arbor is built on a small, self-contained subset of a larger C framework ("CFW"). Rather than
 depend on that framework, the exact modules arbor uses (memory, strings, containers, `dir`/
-`file`, `datetime`, `argparse`, …) are vendored under `vendor/cfw/`, so this repository builds
+`file`, `datetime`, `argparse`, …) are bundled under `include/`, so this repository builds
 standalone. Two headers there carry a tiny local edit to keep the subset free of an unrelated
-math/SIMD dependency — see the comments in `vendor/cfw/util/memory/memory.h` and
-`vendor/cfw/math/scalar.h`.
+math/SIMD dependency — see the comments in `include/util/memory/memory.h` and
+`include/math/scalar.h`.
 
 ## Notes & limits
 
@@ -115,4 +115,4 @@ math/SIMD dependency — see the comments in `vendor/cfw/util/memory/memory.h` a
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The vendored `vendor/cfw/` sources are covered by the same terms.
+MIT — see [LICENSE](LICENSE). The bundled `include/` sources are covered by the same terms.

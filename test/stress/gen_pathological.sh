@@ -7,10 +7,10 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
 
 DEFS="-D_GNU_SOURCE -DARENA_IMPLEMENTATION -DMEMORY_NON_DANGLING_POINTER -DMEMORY_NON_GARBAGE_DATA"
-SRC="src/arbor.c src/main_arbor.c $(find vendor/cfw -name '*.c' -not -path '*/test/*')"
+SRC="src/arbor.c src/main_arbor.c $(find include -name '*.c' -not -path '*/test/*')"
 
 echo "[stress] building ASan/UBSan arbor"
-cc -std=c23 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer $DEFS -Ivendor/cfw $SRC -lm -o /tmp/arbor_asan || exit 1
+cc -std=c23 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer $DEFS -Iinclude $SRC -lm -o /tmp/arbor_asan || exit 1
 ARB=/tmp/arbor_asan
 
 T=/tmp/arbor_stress; rm -rf "$T"; mkdir -p "$T/names" "$T/deep" "$T/wide" "$T/cyc/sub" "$T/noperm/inner"

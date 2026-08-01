@@ -13,15 +13,15 @@ CSTD     ?= -std=c23
 CFLAGS   ?= -O2 -Wall $(CSTD)
 # _GNU_SOURCE exposes POSIX (realpath/readlink/lstat/fileno/fseeko/symlink) under strict
 # -std=c23 on glibc; harmless on Windows/macOS.
-CPPFLAGS := -Ivendor/cfw -D_GNU_SOURCE -DARENA_IMPLEMENTATION -DMEMORY_NON_DANGLING_POINTER -DMEMORY_NON_GARBAGE_DATA
+CPPFLAGS := -Iinclude -D_GNU_SOURCE -DARENA_IMPLEMENTATION -DMEMORY_NON_DANGLING_POINTER -DMEMORY_NON_GARBAGE_DATA
 LDLIBS   := -lm
 
 # Recursive wildcard (pure GNU make — portable to Windows cmd, where `find` is not Unix find).
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
 
-# Vendored CFW dependency sources, minus the test framework (only the test target needs it).
-CFW_SRC  := $(filter-out %/test/test.c,$(call rwildcard,vendor/cfw,*.c))
-TEST_SRC := vendor/cfw/test/test.c
+# Bundled CFW dependency sources, minus the test framework (only the test target needs it).
+CFW_SRC  := $(filter-out %/test/test.c,$(call rwildcard,include,*.c))
+TEST_SRC := include/test/test.c
 
 all: arbor
 

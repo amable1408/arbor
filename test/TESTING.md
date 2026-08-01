@@ -6,15 +6,15 @@ release or after touching the walk/renderers. All commands run from the reposito
 ## 1. Unit tests
 
 ```sh
-make test               # or: ctest --test-dir build
+make test               # or: cmake -B build && cmake --build build && (cd build && ctest)
 ```
-Builds `test/test_all.c` against the vendored sources and runs it — **18 cases / 83
+Builds `test/test_all.c` against the bundled sources and runs it — **18 cases / 83
 assertions**. On Linux, build it under sanitizers for extra coverage:
 ```sh
-cc -std=c23 -g -fsanitize=address,undefined -Ivendor/cfw -D_GNU_SOURCE \
+cc -std=c23 -g -fsanitize=address,undefined -Iinclude -D_GNU_SOURCE \
    -DARENA_IMPLEMENTATION -DMEMORY_NON_DANGLING_POINTER -DMEMORY_NON_GARBAGE_DATA \
-   test/test_all.c src/arbor.c $(find vendor/cfw -name '*.c' -not -path '*/test/*') \
-   vendor/cfw/test/test.c -lm -o arbor_test && ./arbor_test
+   test/test_all.c src/arbor.c $(find include -name '*.c' -not -path '*/test/*') \
+   include/test/test.c -lm -o arbor_test && ./arbor_test
 ```
 
 ## 2. Fuzzing — `test/fuzz/` (Linux/macOS, clang)
