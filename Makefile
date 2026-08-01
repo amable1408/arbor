@@ -10,10 +10,12 @@
 # as usual (e.g. `make CC=clang`).
 
 # Default to gcc on Windows: some standalone MinGW-w64 distributions ship only `gcc`, not `cc`.
-ifeq ($(OS),Windows_NT)
-    CC   ?= gcc
-else
-    CC   ?= cc
+# `?=` can't do this — make pre-defines CC (origin `default`, not `undefined`), so it would
+# never fire; test the origin explicitly and override only when the user hasn't set CC.
+ifeq ($(origin CC),default)
+    ifeq ($(OS),Windows_NT)
+        CC := gcc
+    endif
 endif
 CSTD     ?= -std=c23
 CFLAGS   ?= -O2 -Wall $(CSTD)
