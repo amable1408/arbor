@@ -23,23 +23,29 @@ src
 ## Features
 
 - **8 output formats** — `-f tree|markdown|json|yaml|mermaid|html|csv|paths`.
-- **Filtering** — dotfiles (`-a`), glob include/exclude (`-e`/`-i`, repeatable, path-aware when
-  the glob contains `/`), depth limit (`-L`), directories-only (`-d`), and `--prune` (drop empty dirs).
+- **Filtering** — dotfiles (`-a`), glob exclude/include (`-e`/`-i`, repeatable, path-aware when
+  the glob contains `/`; `-i` keeps only *files* — pair with `-p/--prune` to drop the
+  directories it empties), depth limit (`-L`, `0` = unlimited), directories-only (`-d`), and
+  `-p/--prune` to drop empty directories.
 - **Detail columns** — size (`-s`, human or `--bytes`), mtime (`-t`), child counts (`-c`),
-  classify (`-F`, `/` for dirs and `@` for links), and `--du` recursive directory totals.
+  classify (`-F`, `/` for dirs and `@` for links), and `--du` recursive directory totals (of the
+  entries shown — filtered-out files are not counted; implies `-s`).
   `json`/`yaml`/`csv` carry `size`/`mtime` and `link`/`unreadable`/`cycle` state too.
-- **Colour** — `--color auto|always|never` and `--rainbow` (a distinct hue per depth level).
+- **Colour** — `--color auto|always|never` (directories bold blue, unreadable entries red) and
+  `--rainbow` (a distinct hue per depth level).
 - **Sorting** — directories first, then `--sort name|size|mtime|ext` with natural,
   case-insensitive name order (`file2` before `file10`); `-r` to reverse.
 - **Symlink-safe** — links and directory junctions are leaves by default; `-l/--follow-symlinks`
   opts in, guarded against cycles (resolves reparse points on Windows, symlinks on POSIX).
 - **Path-list input** — `--from-file FILE` (`-` = stdin): build the tree from a newline list,
-  e.g. `git ls-files | arbor --from-file -`. Every format and filter still applies.
+  e.g. `git ls-files | arbor --from-file -`. A trailing `dir` sets the root label and the base
+  for resolving listed paths (`… | arbor --from-file - myrepo` → a labelled tree with real
+  sizes). Every format and filter still applies.
 - **`--print0`** for `xargs -0`-friendly paths output.
 - **Output control** — write to a file (`-o FILE`), ASCII connectors (`--ascii`), plain
   indent without connectors (`--no-lines`), and omit the trailing summary (`--no-summary`).
 
-Run `arbor --help` for the full flag list, `arbor --version` for the version.
+Run `arbor -h`/`--help` for the full flag list, `arbor --version` for the version.
 
 ## Output examples
 
@@ -73,6 +79,9 @@ JSON carries `size`/`mtime` and `link`/`unreadable`/`cycle` state when requested
 ] }
 ```
 
+`html` emits a self-contained page with collapsible (`<details>`) directories; `markdown`,
+`yaml`, `csv`, and `paths` render the same tree in their respective shapes.
+
 ## Examples
 
 ```sh
@@ -85,7 +94,7 @@ git ls-files | arbor --from-file -   # render tracked files as a tree
 ## Building
 
 No external dependencies — just the C standard library and libm. Requires a **C23** compiler
-(gcc 13+ / clang 16+).
+(gcc 14+ / clang 18+; older gcc 13 / clang 16-17 work with `make CSTD=-std=c2x`).
 
 ```sh
 make            # -> ./arbor
@@ -95,6 +104,10 @@ make test       # build and run the unit suite (18 cases)
 cmake -B build && cmake --build build
 (cd build && ctest)
 ```
+
+On Windows use MinGW — `mingw32-make`, or `make` from Git Bash / MSYS2. MSVC is not supported
+(no C23). arbor is a single self-contained executable: copy `arbor` (or `arbor.exe`) anywhere
+on your `PATH` to install it.
 
 ## What's in `include/`
 
@@ -107,8 +120,8 @@ math/SIMD dependency — see the comments in `include/util/memory/memory.h` and
 
 ## Notes & limits
 
-- Tested on Linux (gcc/clang) and Windows (MinGW). The release build strips diagnostic
-  scaffolding for speed; it is fuzzed and stress-tested (see [test/TESTING.md](test/TESTING.md)).
+- Tested on Linux (gcc/clang) and Windows (MinGW). The default build compiles out its
+  diagnostic scaffolding for speed; it is fuzzed and stress-tested (see [test/TESTING.md](test/TESTING.md)).
 - The walk/renderers recurse one frame per directory level; depth is bounded (PATH_MAX, the
   `--from-file` line limit, and a hard 4096-level cap), so arbor is safe on a conventional
   stack. Running it on a sub-1 MB-stack thread with a pathologically deep tree is unsupported.

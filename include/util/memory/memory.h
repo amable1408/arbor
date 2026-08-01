@@ -47,6 +47,9 @@
  *============================================================================*/
 
 #include <error/error.h>
+// Local edit for the standalone arbor bundle: CFW upstream includes <math/math.h> (the
+// SIMD/cglm math umbrella). arbor uses only a few scalar helpers, so it includes
+// <math/scalar.h> directly, keeping the bundled subset free of the cglm dependency.
 #include <math/scalar.h>
 #include <tracelog/tracelog.h>
 

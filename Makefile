@@ -4,9 +4,10 @@
 #   make test     build and run the unit suite
 #   make clean
 #
-# Uses only the C standard library + libm; no external dependencies. Requires a
-# C23 compiler (gcc 13+ / clang 16+) and `find` (present on Linux, macOS, and
-# Git-for-Windows / MSYS). Override CC/CFLAGS as usual (e.g. `make CC=clang`).
+# Uses only the C standard library + libm; no external dependencies (source files are
+# discovered with a pure-make wildcard, so `find` is not needed). Requires a C23 compiler
+# (gcc 14+ / clang 18+; older gcc 13 / clang 16-17 need CSTD=-std=c2x). Override CC/CFLAGS
+# as usual (e.g. `make CC=clang`).
 
 CC       ?= cc
 CSTD     ?= -std=c23

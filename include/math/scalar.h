@@ -25,7 +25,9 @@
  *   - Each wrapper is a single libm call or a constant-time comparison.
  *
  * Dependencies:
- *   - <math/types.h> for framework types, constants, and error/tracing macros.
+ *   - <math.h>, <stdlib.h>, <types.h>, <error/error.h>. (Local edit for the standalone arbor
+ *     bundle: CFW upstream pulls these in via <math/types.h>, which drags in the SIMD/cglm
+ *     math umbrella; arbor needs only scalar helpers, so the concrete headers are used here.)
  *
  * See scalar.c for implementation details.
  */
@@ -33,6 +35,8 @@
 #ifndef MATH_SCALAR_H
 #define MATH_SCALAR_H
 
+// Local edit (standalone arbor bundle) — concrete headers instead of CFW's <math/types.h>
+// umbrella, which would pull in the SIMD/cglm math stack. See "Dependencies" above.
 #include <math.h>
 #include <stdlib.h>
 #include <types.h>
