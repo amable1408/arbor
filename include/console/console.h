@@ -715,4 +715,3 @@ void console_flush(void);
 bool console_is_terminal(FILE *const stream);
 
 #endif // CONSOLE_H
-// @audited cfw style=aad72b7370b0 memsec=b641364c67ab test=b641364c67ab

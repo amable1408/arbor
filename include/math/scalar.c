@@ -207,4 +207,3 @@ FSize math_tan_f(FSize const value) {
 FSize math_trunc_f(FSize const value) {
     return (FSize) trunc(value);
 }
-// @audited cfw style=ce8e924fcc1c memsec=ce8e924fcc1c

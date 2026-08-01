@@ -1782,4 +1782,3 @@ char* char_wrap_2(char const *const self, USize const self_size, USize const wid
 void char_format(char *const self, USize const self_capacity, char const *const format, ...);
 
 #endif // CHAR_CHAR_H
-// @audited cfw style=8dd3449d6d3c memsec=e2704d60452b test=8dd3449d6d3c design=71fd932205c0

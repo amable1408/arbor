@@ -259,4 +259,3 @@ void al_void_shrink(AL_Void *const self);
 void al_void_uninit(AL_Void *const self);
 
 #endif // CONTAINER_ARRAYLINKEDLIST_VOID_H
-// @audited cfw style=2adbb4263d25 test=2adbb4263d25

@@ -8,6 +8,8 @@
 
 # CMake
 /build/
+CMakeCache.txt
+CMakeFiles/
 
 # Fuzz/stress scratch (kept out of the tree)
 /corpus/

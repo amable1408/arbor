@@ -499,4 +499,3 @@ void al_void_uninit(AL_Void *const self) {
 
     trace_log_pop();
 }
-// @audited cfw style=eeb391245477 memsec=eeb391245477 test=eeb391245477

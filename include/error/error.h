@@ -161,4 +161,3 @@ void error_check_out_of_bound_uint(char const *const file, I32 const line, char 
 void error_check_wrong_value(char const *const file, I32 const line, char const *const function, char const *const variable, bool const value);
 
 #endif // ERROR_H
-// @audited cfw style=36312fd4daf7 memsec=36312fd4daf7 test=36312fd4daf7

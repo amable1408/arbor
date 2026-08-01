@@ -251,4 +251,3 @@ void al_str_reserve(AL_Str *const self, USize const capacity);
 void al_str_shrink(AL_Str *const self);
 
 #endif // CONTAINER_ARRAYLINKEDLIST_STR_H
-// @audited cfw memsec=c7824a612ca6

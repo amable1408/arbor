@@ -356,4 +356,3 @@ static inline char const* result_flags_format(Result const result, char *const b
 }
 
 #endif /* RESULT_H */
-// @audited cfw style=e8a918442ca1 memsec=e8a918442ca1 test=e8a918442ca1 design=c890b56a6140

@@ -46,7 +46,9 @@ typedef struct {
 
         free(args);
 
-        return (DWORD) cb(arg);
+        // Local edit (standalone arbor bundle): two-step cast (void* -> USize -> DWORD)
+        // silences -Wpointer-to-int-cast on Win64; thread exit codes are 32-bit by contract.
+        return (DWORD) (USize) cb(arg);
     }
 
     static U32 _ms_to_timeout(ISize const ms) {
@@ -938,4 +940,3 @@ void thread_sleep(USize const ms) {
     }
 #endif
 }
-// @audited cfw style=3a3ef8d1dc9a memsec=3a3ef8d1dc9a test=6b158c3cba0a design=3a3ef8d1dc9a

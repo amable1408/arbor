@@ -96,4 +96,3 @@ void trace_log_clear(void) {
     _trace_log.size = 0;
 #endif // TRACELOG_ENABLED
 }
-// @audited cfw style=82f3b3abfb66 memsec=82f3b3abfb66 test=82f3b3abfb66

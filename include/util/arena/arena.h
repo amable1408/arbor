@@ -140,4 +140,3 @@ Arena arena_init_1(USize const byte_count, ArenaType const arena_type);
 Arena arena_init_2(USize const byte_size, USize const byte_count, ArenaType const arena_type);
 
 #endif // ARENA_H
-// @audited cfw style=a0b0f335686f

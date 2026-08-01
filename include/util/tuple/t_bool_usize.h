@@ -85,4 +85,3 @@ T_Bool_USize t_bool_usize_init_3(USize const data_1);
 T_Bool_USize t_bool_usize_init_4(bool const data_0, USize const data_1);
 
 #endif // TUPLE_BOOL_USIZE_H
-// @audited cfw style=9758ca701949

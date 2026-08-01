@@ -392,4 +392,3 @@ bool console_is_terminal(FILE *const stream) {
     return isatty(fileno(stream));
 #endif
 }
-// @audited cfw style=c212aa4e38a9 memsec=c212aa4e38a9 test=c212aa4e38a9

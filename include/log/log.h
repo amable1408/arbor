@@ -378,4 +378,3 @@ void log_set_timestamp_enabled(bool const enabled);
 void log_uninit(void);
 
 #endif // UTIL_LOG_H
-// @audited cfw style=daf26cea1f9b memsec=eefeadacfb22

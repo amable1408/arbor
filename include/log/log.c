@@ -725,4 +725,3 @@ void log_uninit(void) {
 
     memset(&_log, 0, sizeof _log);
 }
-// @audited cfw style=06ae41d347a9 test=06ae41d347a9

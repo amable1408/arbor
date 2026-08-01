@@ -251,4 +251,3 @@ void al_f64_shrink(AL_F64 *const self);
 void al_f64_uninit(AL_F64 *const self);
 
 #endif // CONTAINER_ARRAYLINKEDLIST_F64_H
-// @audited cfw memsec=d08499247c69

@@ -89,4 +89,3 @@ Arena arena_init_2(USize const byte_size, USize const byte_count, ArenaType cons
     return arena;
 #endif // ARENA_IMPLEMENTATION
 }
-// @audited cfw style=453ac55da249

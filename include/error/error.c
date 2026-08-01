@@ -107,4 +107,3 @@ void error_check_wrong_value(char const *const file, I32 const line, char const 
     }
 #endif // ERROR_CHECK_ENABLED
 }
-// @audited cfw style=30604dd8e066 memsec=30604dd8e066 test=30604dd8e066

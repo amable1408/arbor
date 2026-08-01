@@ -126,4 +126,3 @@ I32 test_uninit(Test *const self);
 void test_verbose_set(Test *const self, bool const value);
 
 #endif // TEST_H
-// @audited cfw style=e063150e11da

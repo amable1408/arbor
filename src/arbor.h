@@ -141,4 +141,3 @@ typedef struct ArborOptions {
 bool arbor_run(ArborOptions const *const options);
 
 #endif // ARBOR_ARBOR_H
-// @audited cfw style=18945c955dbe memsec=18945c955dbe test=18945c955dbe design=01c7172f603c

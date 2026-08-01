@@ -205,4 +205,3 @@ void memory_set(void *const dst, USize const dst_size, U8 const value);
 void* memory_try_alloc(USize const byte_count);
 
 #endif // MEMORY_H
-// @audited cfw style=1667ff1a9a48 memsec=1667ff1a9a48 test=1667ff1a9a48

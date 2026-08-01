@@ -3114,4 +3114,3 @@ void char_format(char *const self, USize const self_capacity, char const *const 
 
     trace_log_pop();
 }
-// @audited cfw style=f8880fcfe231 memsec=f8880fcfe231 test=f8880fcfe231 design=3d4222c71ef6

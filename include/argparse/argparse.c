@@ -2311,4 +2311,3 @@ void argparse_version(ArgParser *const self, char const *const version) {
 
     trace_log_pop();
 }
-// @audited cfw style=91b544687203 memsec=91b544687203 test=91b544687203 design=88c560911c2b

@@ -1,5 +1,7 @@
 # arbor
 
+[![CI](https://github.com/amable1408/arbor/actions/workflows/ci.yml/badge.svg)](https://github.com/amable1408/arbor/actions/workflows/ci.yml)
+
 A fast, dependency-free **directory-structure exporter** — a `tree`-style CLI that walks a
 directory (names and hierarchy only, never file contents) and renders it to **8 formats**:
 box-drawing tree, Markdown, JSON, YAML, Mermaid, HTML, CSV, and a flat path list.
@@ -117,6 +119,10 @@ depend on that framework, the exact modules arbor uses (memory, strings, contain
 standalone. Two headers there carry a tiny local edit to keep the subset free of an unrelated
 math/SIMD dependency — see the comments in `include/util/memory/memory.h` and
 `include/math/scalar.h`.
+
+`include/` is a vendored snapshot periodically refreshed from upstream CFW; prefer patches
+against `src/`, and flag any `include/` fix so it can be upstreamed rather than lost on the
+next sync.
 
 ## Notes & limits
 

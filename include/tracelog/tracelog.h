@@ -85,4 +85,3 @@ USize trace_log_depth(void);
 void trace_log_clear(void);
 
 #endif // TRACELOG_H
-// @audited cfw style=5671a4150bed memsec=5671a4150bed test=5671a4150bed

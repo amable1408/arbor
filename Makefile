@@ -9,7 +9,12 @@
 # (gcc 14+ / clang 18+; older gcc 13 / clang 16-17 need CSTD=-std=c2x). Override CC/CFLAGS
 # as usual (e.g. `make CC=clang`).
 
-CC       ?= cc
+# Default to gcc on Windows: some standalone MinGW-w64 distributions ship only `gcc`, not `cc`.
+ifeq ($(OS),Windows_NT)
+    CC   ?= gcc
+else
+    CC   ?= cc
+endif
 CSTD     ?= -std=c23
 CFLAGS   ?= -O2 -Wall $(CSTD)
 # _GNU_SOURCE exposes POSIX (realpath/readlink/lstat/fileno/fseeko/symlink) under strict
@@ -33,7 +38,9 @@ test: test/test_all.c src/arbor.c $(CFW_SRC) $(TEST_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o arbor_test $^ $(LDLIBS)
 	./arbor_test
 
+# `clean` uses rm; on Windows run it from Git Bash / MSYS2 (a POSIX shell). The leading '-'
+# makes a missing rm non-fatal (a bare cmd.exe build can still `del` the artifacts by hand).
 clean:
-	rm -f arbor arbor.exe arbor_test arbor_test.exe
+	-rm -f arbor arbor.exe arbor_test arbor_test.exe
 
 .PHONY: all test clean

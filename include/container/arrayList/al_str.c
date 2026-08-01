@@ -519,4 +519,3 @@ void al_str_shrink(AL_Str *const self) {
 
     trace_log_pop();
 }
-// @audited cfw memsec=2fca6ca4faf9

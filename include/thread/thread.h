@@ -426,4 +426,3 @@ void thread_exit(I32 const result);
 void thread_sleep(USize const ms);
 
 #endif // THREAD_H
-// @audited cfw style=ffe8b2cbe836 memsec=c460cc6846f5 design=c460cc6846f5

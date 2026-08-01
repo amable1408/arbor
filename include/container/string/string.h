@@ -1206,4 +1206,3 @@ void string_upper(String *const self);
 String string_wrap_1(String const *const self, USize const width);
 
 #endif // CONTAINER_STRING_H
-// @audited cfw style=8b768952ebbd memsec=3a8b337f5e9c test=8b768952ebbd

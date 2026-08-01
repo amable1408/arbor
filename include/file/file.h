@@ -3,7 +3,6 @@
  *  --------------------------------------------------------------------------
  *  @file    file.h
  *  @brief   Canonical file I/O interface for reading, writing, and managing files.
- *  @author  (Your Name or Project)
  *  @date    2025-06-15
  *  @license MIT (see LICENSE file)
  *
@@ -316,4 +315,3 @@ void file_write_4(File *const self, String *const data);
 void file_write_5(File *const self, String *const data, USize const Data_count);
 
 #endif // FILE_H
-// @audited cfw style=61b52d5f08a9 memsec=b2ac8ff8d6ff test=61b52d5f08a9

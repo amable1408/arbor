@@ -251,4 +251,3 @@ void al_string_shrink(AL_String *const self);
 void al_string_uninit(AL_String *const self);
 
 #endif // CONTAINER_ARRAYLINKEDLIST_STRING_H
-// @audited cfw memsec=341c3e430ab4

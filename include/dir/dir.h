@@ -409,4 +409,3 @@ bool dir_set_current_2(Str const *const path);
 bool dir_set_current_3(String const *const path);
 
 #endif // DIR_H
-// @audited cfw style=0e6153a47413 memsec=0e6153a47413 test=0e6153a47413

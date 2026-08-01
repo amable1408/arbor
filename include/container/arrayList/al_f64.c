@@ -478,4 +478,3 @@ void al_f64_shrink(AL_F64 *const self) {
 
     trace_log_pop();
 }
-// @audited cfw style=ffcbfa7e425c memsec=ffcbfa7e425c test=ffcbfa7e425c

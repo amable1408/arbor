@@ -434,4 +434,3 @@ static_assert(ISIZE_MAX / _ISIZE_DIGITS_CHECK_DIV >= 1 && ISIZE_MAX / _ISIZE_DIG
 #undef _USIZE_DIGITS_CHECK_DIV
 
 #endif // TYPES_H
-// @audited cfw style=ef1540aed715 memsec=ef1540aed715 test=ef1540aed715 design=241fbbb2a72c

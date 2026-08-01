@@ -28,4 +28,3 @@ T_Bool_USize t_bool_usize_init_4(bool const data_0, USize const data_1) {
         ._1 = data_1
     };
 }
-// @audited cfw style=6fda794ae7ae test=6fda794ae7ae

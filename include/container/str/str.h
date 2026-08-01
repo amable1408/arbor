@@ -906,4 +906,3 @@ void str_trim(Str *const self);
 void str_upper(Str *const self);
 
 #endif // CONTAINER_STRBUF_H
-// @audited cfw style=1314d6b31244 memsec=4ca570f586b8 test=4ca570f586b8

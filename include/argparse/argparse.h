@@ -722,4 +722,3 @@ void argparse_subparser_set_handler(ArgParser *const self, FpArgHandler const ha
 void argparse_version(ArgParser *const self, char const *const version);
 
 #endif // ARGPARSE_ARGPARSE_H
-// @audited cfw style=0a46e96ee057 memsec=9acfacde2e72 test=0a46e96ee057 design=95ea03c076e8

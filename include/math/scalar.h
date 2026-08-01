@@ -297,4 +297,3 @@ FSize math_tan_f(FSize const value);
 FSize math_trunc_f(FSize const value);
 
 #endif // MATH_SCALAR_H
-// @audited cfw style=1f49d283729e memsec=1f49d283729e

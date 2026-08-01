@@ -181,4 +181,3 @@ void* memory_try_alloc(USize const byte_count) {
 
     return (void*) buffer;
 }
-// @audited cfw style=929ed1eaf7e6 memsec=929ed1eaf7e6 test=929ed1eaf7e6
