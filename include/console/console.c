@@ -30,6 +30,7 @@ static UINT     _output_code_page_original  = 0;
 static UINT     _input_code_page_original   = 0;
 static bool     _virtual_terminal_enabled   = false;
 static bool     _raw_mode_enabled           = false;
+static bool     _restore_done               = false;
 #else
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -37,6 +38,7 @@ static bool     _raw_mode_enabled           = false;
 #include <unistd.h>
 static struct termios   _termios_original   = DEFAULT_INITIALIZATION;
 static bool             _raw_mode_enabled   = false;
+static bool             _restore_done       = false;
 #endif
 
 bool console_init(void) {
@@ -95,6 +97,24 @@ void console_uninit(void) {
 #endif
 
     fflush(stdout);
+}
+
+void console_restore_all(void) {
+    // Idempotent: an abort partway through a frame and a normal exit both land here, and atexit
+    // may run it after the program already tore itself down cleanly.
+    if (_restore_done) {
+        return;
+    }
+
+    _restore_done = true;
+
+    console_paste_disable();
+    console_mouse_disable();
+    console_raw_mode_leave();
+    console_cursor_show();
+    console_alt_screen_leave();
+    console_flush();
+    console_uninit();
 }
 
 void console_foreground_rgb(U8 const r, U8 const g, U8 const b) {
@@ -203,11 +223,13 @@ bool console_raw_mode_enter(void) {
         return false;
     }
 
-    // Disable line buffering, echo, and Ctrl-C/Ctrl-Z signal cooking; enable VT input
-    // so arrows/function keys arrive as escape sequences a TUI can parse.
+    // Disable line buffering, echo, Ctrl-C/Ctrl-Z signal cooking, and QuickEdit selection (which
+    // would otherwise swallow mouse events); enable VT input plus mouse reporting so keys and SGR
+    // mouse arrive as escape sequences a TUI can parse. ENABLE_EXTENDED_FLAGS is required for the
+    // console to honour the cleared QuickEdit bit.
     DWORD const new_mode = (_input_mode_original
-        & ~(DWORD) (ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
-        | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        & ~(DWORD) (ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE))
+        | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS;
 
     if (!SetConsoleMode(_console_input, new_mode)) {
         return false;

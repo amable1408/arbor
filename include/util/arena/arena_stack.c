@@ -24,20 +24,30 @@
  * |                   |                   |
  * start of buffer     ...                 current pointer (self->data)
  *
+ * Sizes are rounded up before use, so N below is always MEMORY_ALIGN_UP(requested) and the
+ * header occupies a full alignment slot (_ARENA_STACK_HEADER_SIZE), not sizeof(USize). Budgeting
+ * a block at block + sizeof(USize) under-counts every block - the exact defect that made the
+ * public ARENA_STACK_HEADER_SIZE disagree with what the implementation consumed.
+ *
  * For each allocation:
  *   - Allocate N bytes: pointer += N
- *   - Write header (USize): pointer += sizeof(USize), store N
+ *   - Write header: pointer += _ARENA_STACK_HEADER_SIZE, store N
  *   - Return pointer to start of block
  *
  * For free:
- *   - pointer -= sizeof(USize), read N
+ *   - pointer -= _ARENA_STACK_HEADER_SIZE, read N
  *   - pointer -= N
- *   - Zero memory for N + sizeof(USize)
+ *   - Zero memory for N + _ARENA_STACK_HEADER_SIZE
  */
 
 /*==============================================================================
  * MARK: - Types
  *============================================================================*/
+
+/* The per-block header occupies a full alignment slot rather than sizeof(USize). The stride is
+ * block + header, so a header of 8 against a 16-byte alignment would make every second block
+ * land on an odd boundary no matter how well the block sizes are rounded. */
+#define _ARENA_STACK_HEADER_SIZE MEMORY_ALIGN_UP(sizeof(USize))
 
 struct ArenaStack {
     USize   capacity;
@@ -57,63 +67,11 @@ void* arena_stack_alloc(ArenaStack *const self, USize const byte_count) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
 
-    if (self->size + sizeof(USize) > self->capacity
-        || byte_count > self->capacity - self->size - sizeof(USize)) {
-        trace_log_pop();
-
-        return nullptr;
-    }
-
-    self->size += byte_count + sizeof(USize);
-
-    self->data = (void*) ((U8*) self->data + byte_count);
-    USize *const header_size = (USize*) self->data;
-    *header_size = byte_count;
-    self->data = (void*) ((U8*) self->data + sizeof(USize));
+    void *const buffer = arena_stack_try_alloc(self, byte_count);
 
     trace_log_pop();
 
-    return (void*) ((U8*) self->data - byte_count - sizeof(USize));
-}
-
-bool arena_stack_empty(ArenaStack const *const self) {
-    trace_log_push(LOG_METADATA);
-    
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    
-    trace_log_pop();
-    
-    return self->size == 0;
-}
-
-void arena_stack_free(ArenaStack *const self) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self->size", self->size);
-
-    if (self->size < sizeof(USize)) {
-        trace_log_pop();
-
-        return;
-    }
-
-    USize const data_size = *(USize const*) ((U8*) self->data - sizeof(USize));
-
-    if (data_size > self->size - sizeof(USize)) {
-        trace_log_pop();
-
-        return;
-    }
-
-    USize const block_total = data_size + sizeof(USize);
-
-    self->size -= block_total;
-    self->data = (void*) ((U8*) self->data - block_total);
-
-    memory_set(self->data, block_total, 0);
-
-    trace_log_pop();
+    return buffer;
 }
 
 void arena_stack_delete(ArenaStack **const self) {
@@ -127,18 +85,91 @@ void arena_stack_delete(ArenaStack **const self) {
     trace_log_pop();
 }
 
+bool arena_stack_empty(ArenaStack const *const self) {
+    trace_log_push(LOG_METADATA);
+    
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    
+    trace_log_pop();
+    
+    return self->size == 0;
+}
+
+void arena_stack_free(ArenaStack *const self, void *const buffer) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* A null buffer is IGNORED, matching free(NULL). It used to fall through the LIFO guard
+     * below and pop - and zero - whatever block was on top. That is reachable without anyone
+     * writing nullptr on purpose: allocator_release forwards straight here, and al_u64_uninit
+     * and its ~20 al_*_uninit siblings hand over self->data unguarded, which is nullptr for a
+     * container that was created but never grown. The result was a live block released out from
+     * under its owner, silently, because the pop zeroes it on the way out. */
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return;
+    }
+
+    /* No error_check on size: a release against an empty arena - a double free, or a free before
+     * any allocation - is exactly what the guard below absorbs, and aborting one line earlier
+     * would turn that defensive path into a process kill. */
+    if (self->size < _ARENA_STACK_HEADER_SIZE) {
+        trace_log_pop();
+
+        return;
+    }
+
+    USize const data_size = *(USize const*) ((U8*) self->data - _ARENA_STACK_HEADER_SIZE);
+
+    if (data_size > self->size - _ARENA_STACK_HEADER_SIZE) {
+        trace_log_pop();
+
+        return;
+    }
+
+    /* This arena is LIFO: only the most recent block can be released. The buffer used
+     * to be absent from the signature entirely - arena.c cast this one-parameter
+     * function to the two-parameter FpArenaFree and called it as deallocate(handler,
+     * buffer), which is undefined behaviour AND silently discarded the pointer, so
+     * releasing any non-top allocation popped an unrelated live block instead.
+     * Refusing the out-of-order release leaks that block rather than corrupting one. */
+    /* The block starts a FULL block-plus-header below the current pointer. Comparing against
+     * `data - data_size` was off by the header, so it never matched what try_alloc returned and
+     * every non-null release was silently refused - the arena only ever grew. */
+    if (buffer != (void*) ((U8*) self->data - data_size - _ARENA_STACK_HEADER_SIZE)) {
+        trace_log_pop();
+
+        return;
+    }
+
+    USize const block_total = data_size + _ARENA_STACK_HEADER_SIZE;
+
+    self->size -= block_total;
+    self->data = (void*) ((U8*) self->data - block_total);
+
+    memory_set(self->data, block_total, 0);
+
+    trace_log_pop();
+}
+
 ArenaStack* arena_stack_new(USize const capacity) {
     trace_log_push(LOG_METADATA);
 
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
-    if (capacity > USIZE_MAX - sizeof(ArenaStack)) {
+    /* Same reason as arena_linear_new: memory_alloc returns a max-aligned BLOCK, but `data` is an
+     * offset into it, and sizeof(ArenaStack) is not a multiple of the alignment. */
+    USize const metadata = MEMORY_ALIGN_UP(sizeof(ArenaStack));
+
+    if (capacity > USIZE_MAX - metadata) {
         trace_log_pop();
 
         return nullptr;
     }
 
-    ArenaStack *const stack = (ArenaStack*) memory_alloc(sizeof(ArenaStack) + capacity);
+    ArenaStack *const stack = (ArenaStack*) memory_alloc(metadata + capacity);
 
     if (memory_empty(stack)) {
         trace_log_pop();
@@ -147,7 +178,7 @@ ArenaStack* arena_stack_new(USize const capacity) {
     }
 
     stack->capacity = capacity;
-    stack->data = (void *)((U8 *)stack + sizeof(ArenaStack));
+    stack->data = (void*) ((U8*) stack + metadata);
     stack->size = 0;
     stack->_unused_0 = nullptr;
     stack->_unused_1 = nullptr;
@@ -155,4 +186,36 @@ ArenaStack* arena_stack_new(USize const capacity) {
     trace_log_pop();
 
     return stack;
+}
+
+void* arena_stack_try_alloc(ArenaStack *const self, USize const byte_count) {
+    trace_log_push(LOG_METADATA);
+
+    /* Deliberately check-free; see arena_linear_try_alloc for why. */
+    /* Aligned for the same reason as arena_linear_try_alloc, and it matters twice here: the
+     * USize header written after each block must land on an aligned address too, or the header
+     * write itself is a misaligned store. The header records the ALIGNED size, so
+     * arena_stack_free unwinds exactly what was consumed. */
+    USize const aligned = MEMORY_ALIGN_UP(byte_count);
+
+    if (memory_empty(self)
+        || byte_count == 0
+        || aligned < byte_count
+        || self->size + _ARENA_STACK_HEADER_SIZE > self->capacity
+        || aligned > self->capacity - self->size - _ARENA_STACK_HEADER_SIZE) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
+    self->size += aligned + _ARENA_STACK_HEADER_SIZE;
+
+    self->data = (void*) ((U8*) self->data + aligned);
+    USize *const header_size = (USize*) self->data;
+    *header_size = aligned;
+    self->data = (void*) ((U8*) self->data + _ARENA_STACK_HEADER_SIZE);
+
+    trace_log_pop();
+
+    return (void*) ((U8*) self->data - aligned - _ARENA_STACK_HEADER_SIZE);
 }

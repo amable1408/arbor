@@ -68,4 +68,25 @@ void allocator_release(void *const buffer, Arena *const allocator);
 void allocator_release(void *const buffer);
 #endif // ARENA_IMPLEMENTATION
 
+#ifdef ARENA_IMPLEMENTATION
+/**
+ * @brief Borrow a block without ever aborting.
+ *
+ * The non-aborting twin of allocator_borrow. allocator_borrow ends the process
+ * when the request cannot be met - an exhausted arena trips an error check, and
+ * the heap path goes through the aborting memory_alloc - which is the right
+ * contract for sizes the program itself chose, and the wrong one for sizes that
+ * arrived from outside it. Use this for any size derived from a request body, a
+ * header, a file or any other external input, so that input crafted to drain the
+ * allocator degrades into a rejected operation rather than a dead process.
+ *
+ * @param byte_count Number of bytes to allocate; 0 yields nullptr.
+ * @param allocator  Arena pointer, or nullptr to use the heap.
+ * @return Pointer to allocated memory, or nullptr when it cannot be satisfied.
+ */
+void* allocator_try_borrow(USize const byte_count, Arena *const allocator);
+#else
+void* allocator_try_borrow(USize const byte_count);
+#endif // ARENA_IMPLEMENTATION
+
 #endif // UTIL_ALLOCATOR_ALLOCATOR_H

@@ -15,44 +15,58 @@ static Str _str_from_numbers_int(ISize const number, U8 const padding)
 {
     trace_log_push(LOG_METADATA);
 
-    USize buffer_size = 0;
-    char *buffer = nullptr;
+    /* Count the digits, then fill from the least significant end. The previous walk
+     * searched for the first power of ten above number and then emitted j = 0..i
+     * INCLUSIVE - one digit too many, duplicating the last one, so 4096 formatted as
+     * "40966" and 5 as "55". Only 0 came out right, by accident. It went unnoticed
+     * because the arena build aborted before ever reaching this code. */
+    bool const negative = number < 0;
+    USize const magnitude = negative ? (USize) (-(number + 1)) + 1 : (USize) number;
+    USize digits = 1;
+    USize scale = 1;
 
-    for (USize i = 0; i < ISIZE_DIGITS_MAX; ++i) {
-        USize const exp = math_pow_u(10, i);
-
-        if (number < exp) {
-#ifdef ARENA_IMPLEMENTATION
-            buffer = allocator_borrow(padding + i + 1, allocator);
-#else
-            buffer = allocator_borrow(padding + i + 1);
-#endif // ARENA_IMPLEMENTATION
-
-            char_fill(buffer, padding + i + 1, '0');
-
-            for (USize j = 0; j <= i; ++j) {
-                if (j == 0) {
-                    buffer[padding + 0] = math_floor_u(number / (exp / 10)) + '0';
-                }
-                else if (j == i) {
-                    buffer[padding + j] = number % 10 + '0';
-                }
-                else {
-                    buffer[padding + j] = math_floor_u(number % math_pow_u(10, i - j) / math_pow_u(10, i - j - 1)) + '0';
-                }
-            }
-
-            buffer_size = padding + i + 1;
-
-            break;
-        }
+    while (magnitude / scale >= 10) {
+        scale *= 10;
+        digits += 1;
     }
 
+    USize const sign_size = negative ? 1 : 0;
+    USize const buffer_size = sign_size + padding + digits;
+
 #ifdef ARENA_IMPLEMENTATION
-    Str const str = str_alloc_init_3(buffer, buffer_size, allocator);
+    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
 #else
-    Str const str = str_init_3(buffer, buffer_size);
+    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    char_fill(buffer, buffer_size, '0');
+
+    if (negative) {
+        buffer[0] = '-';
+    }
+
+    USize remaining = magnitude;
+
+    for (USize j = 0; j < digits; j += 1) {
+        buffer[buffer_size - 1 - j] = (char) ('0' + remaining % 10);
+        remaining /= 10;
+    }
+
+    // Unconditional on purpose: the buffer is sized with CHAR_END_CHARACTER above and
+    // char_fill writes only the digit positions, so nothing else terminates it.
+    buffer[buffer_size] = '\0';
+
+#ifdef ARENA_IMPLEMENTATION
+    /* A nullptr allocator means the heap path: str_alloc_init_3 null-checks its
+     * allocator, so routing one through it aborted every heap call in an ARENA build. */
+    Str str = allocator != nullptr ? str_alloc_init_3(buffer, buffer_size, allocator) : str_init_3(buffer, buffer_size);
+#else
+    Str str = str_init_3(buffer, buffer_size);
+#endif // ARENA_IMPLEMENTATION
+
+    /* buffer was borrowed here, not supplied by the caller, so this Str owns it.
+     * str_init_3 builds a VIEW by default, which would strand the block. */
+    str.owned = true;
 
     trace_log_pop();
 
@@ -67,44 +81,53 @@ static Str _str_from_numbers_uint(USize const number, U8 const padding)
 {
     trace_log_push(LOG_METADATA);
 
-    USize buffer_size = 0;
-    char *buffer = nullptr;
+    /* Count the digits, then fill from the least significant end. The previous walk
+     * searched for the first power of ten above number and then emitted j = 0..i
+     * INCLUSIVE - one digit too many, duplicating the last one, so 4096 formatted as
+     * "40966" and 5 as "55". Only 0 came out right, by accident. It went unnoticed
+     * because the arena build aborted before ever reaching this code. */
+    USize const magnitude = number;
+    USize digits = 1;
+    USize scale = 1;
 
-    for (USize i = 0; i < USIZE_DIGITS_MAX; ++i) {
-        USize const exp = math_pow_u(10, i);
-
-        if (number < exp) {
-#ifdef ARENA_IMPLEMENTATION
-            buffer = allocator_borrow(padding + i + 1, allocator);
-#else
-            buffer = allocator_borrow(padding + i + 1);
-#endif // ARENA_IMPLEMENTATION
-
-            char_fill(buffer, padding + i + 1, '0');
-
-            for (USize j = 0; j <= i; ++j) {
-                if (j == 0) {
-                    buffer[padding + 0] = math_floor_u(number / (exp / 10)) + '0';
-                }
-                else if (j == i) {
-                    buffer[padding + j] = number % 10 + '0';
-                }
-                else {
-                    buffer[padding + j] = math_floor_u(number % math_pow_u(10, i - j) / math_pow_u(10, i - j - 1)) + '0';
-                }
-            }
-
-            buffer_size = padding + i + 1;
-
-            break;
-        }
+    while (magnitude / scale >= 10) {
+        scale *= 10;
+        digits += 1;
     }
 
+    USize const sign_size = 0;
+    USize const buffer_size = sign_size + padding + digits;
+
 #ifdef ARENA_IMPLEMENTATION
-    Str const str = str_alloc_init_3(buffer, buffer_size, allocator);
+    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
 #else
-    Str const str = str_init_3(buffer, buffer_size);
+    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    char_fill(buffer, buffer_size, '0');
+
+    USize remaining = magnitude;
+
+    for (USize j = 0; j < digits; j += 1) {
+        buffer[buffer_size - 1 - j] = (char) ('0' + remaining % 10);
+        remaining /= 10;
+    }
+
+    // Unconditional on purpose: the buffer is sized with CHAR_END_CHARACTER above and
+    // char_fill writes only the digit positions, so nothing else terminates it.
+    buffer[buffer_size] = '\0';
+
+#ifdef ARENA_IMPLEMENTATION
+    /* A nullptr allocator means the heap path: str_alloc_init_3 null-checks its
+     * allocator, so routing one through it aborted every heap call in an ARENA build. */
+    Str str = allocator != nullptr ? str_alloc_init_3(buffer, buffer_size, allocator) : str_init_3(buffer, buffer_size);
+#else
+    Str str = str_init_3(buffer, buffer_size);
+#endif // ARENA_IMPLEMENTATION
+
+    /* buffer was borrowed here, not supplied by the caller, so this Str owns it.
+     * str_init_3 builds a VIEW by default, which would strand the block. */
+    str.owned = true;
 
     trace_log_pop();
 
@@ -161,15 +184,25 @@ static void _str_uninit(Str *const self)
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
-    if (self->size > 0) {
+    /* Keyed on the explicit ownership flag, which is the only thing that can tell an
+     * OWNER from a VIEW. Keying on size or on data != nullptr cannot: a view over a
+     * string literal satisfies both, and allocator_release reaches raw free(), so
+     * either would hand .rodata to the allocator. An owned buffer of size 0 is a
+     * normal state here and is released correctly. */
+    if (self->owned && self->data != nullptr) {
 #ifdef ARENA_IMPLEMENTATION
         allocator_release(self->data, allocator);
 #else
         allocator_release(self->data);
 #endif // ARENA_IMPLEMENTATION
-        self->data = nullptr;
-        self->size = 0;
     }
+
+    /* Cleared on BOTH paths, matching _string_uninit: leaving a released view holding a
+     * live pointer means str_get_data still hands back borrowed memory that may already
+     * be gone - a use-after-free read through an object the caller believes is dead. */
+    self->data = nullptr;
+    self->size = 0;
+    self->owned = false;
 
     trace_log_pop();
 }
@@ -284,13 +317,15 @@ Str str_alloc_init_3(char const *const data, USize const data_size, Arena *const
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
+    /* A zero size yields a valid EMPTY Str rather than aborting - mirrors str_init_3. */
     Str str = str_alloc_init_1(allocator);
 
+    /* A VIEW over caller memory - see the ownership note on Str in str.h. */
     str.data = (char*) data;
     str.size = data_size;
+    str.owned = false;
 
     trace_log_pop();
 
@@ -303,7 +338,11 @@ Str str_alloc_init_4(Str const *const data, Arena *const allocator) {
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    Str const str = str_alloc_init_static(data->data, data->size, allocator);
+    /* An empty data carries data->data == nullptr, which str_alloc_init_static
+     * still (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    Str const str = str_alloc_init_static(data_buffer, data->size, allocator);
 
     trace_log_pop();
 
@@ -314,14 +353,27 @@ Str str_alloc_init_static(char const *const data, USize const data_size, Arena *
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    /* Mirrors str_init_static: an empty source yields the plain empty Str. */
+    if (data_size == 0) {
+        Str const empty = str_alloc_init_1(allocator);
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char *const char_new = allocator_borrow(data_size + CHAR_END_CHARACTER, allocator);
 
     char_copy_3(char_new, data_size + CHAR_END_CHARACTER, data, data_size);
 
-    Str const str = str_alloc_init_3(char_new, data_size, allocator);
+    char_new[data_size] = '\0';
+
+    Str str = str_alloc_init_3(char_new, data_size, allocator);
+
+    /* A COPY of the source, so this Str owns char_new. */
+    str.owned = true;
 
     trace_log_pop();
 
@@ -348,9 +400,19 @@ Str str_alloc_from_replace_2(Str const *const self, char const *const find, USiz
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_non_value_uint(LOG_METADATA, "find_size", find_size);
     error_check_null(LOG_METADATA, "replace", (void*) replace);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    /* Nothing in an empty Str can be replaced, and char_alloc_new_replace_2
+     * rejects the nullptr one carries. An empty find pattern is not settled here:
+     * it reaches the replace helper, which answers it with a verbatim copy. */
+    if (self->size == 0) {
+        Str const empty = str_alloc_init_1(allocator);
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char *const data = char_alloc_new_replace_2(self->data, self->size, find, find_size, replace, replace_size, allocator);
     Str buffer = str_alloc_init_1(allocator);
@@ -358,6 +420,7 @@ Str str_alloc_from_replace_2(Str const *const self, char const *const find, USiz
     if (data != nullptr) {
         buffer.data = data;
         buffer.size = char_length(data);
+        buffer.owned = true;
     }
 
     trace_log_pop();
@@ -381,10 +444,10 @@ Str str_alloc_join_2(Str const *const *const parts, USize const count, char cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "parts", (void*) parts);
-    error_check_non_value_uint(LOG_METADATA, "count", count);
     error_check_null(LOG_METADATA, "separator", (void*) separator);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
+    /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
     Str str = str_alloc_init_1(allocator);
 
     for (USize i = 0; i < count; ++i) {
@@ -410,12 +473,23 @@ Str str_alloc_from_trim(Str const *const self, Arena *const allocator) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
+    /* Trimming an empty Str is empty; char_alloc_from_trim_2 rejects the nullptr it
+     * carries. Mirrors str_from_trim - the twins must not disagree on empty. */
+    if (self->size == 0) {
+        Str const empty = str_alloc_init_1(allocator);
+
+        trace_log_pop();
+
+        return empty;
+    }
+
     char *const data = char_alloc_from_trim_2(self->data, self->size, allocator);
     Str buffer = str_alloc_init_1(allocator);
 
     if (data != nullptr) {
         buffer.data = data;
         buffer.size = char_length(data);
+        buffer.owned = true;
     }
 
     trace_log_pop();
@@ -467,7 +541,6 @@ Str* str_alloc_new_3(char const *const data, USize const data_size, Arena *const
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
     Str *const str = str_alloc_new_1(allocator);
@@ -498,7 +571,6 @@ Str* str_alloc_new_static(char const *const data, USize const data_size, Arena *
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
     Str *const str = str_alloc_new_1(allocator);
@@ -524,16 +596,28 @@ void str_add_2(Str *const self, char const *const data, USize const data_size, U
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index > self->size", index > self->size);
+
+    /* Appending nothing is a no-op, not an error. */
+    if (data_size == 0) {
+        trace_log_pop();
+
+        return;
+    }
 
     char const *buffer = self->data;
     USize buffer_index = 0;
+    /* Captured BEFORE the flag is overwritten: the release at the end of this function
+     * must know whether the OLD buffer was ours. Without it, appending to a view frees
+     * the caller's memory - a string literal in the worst case. */
+    bool const buffer_owned = self->owned;
 
 #ifdef ARENA_IMPLEMENTATION
     self->data = allocator_borrow(self->size + data_size + CHAR_END_CHARACTER, self->allocator);
+    self->owned = true;
 #else
     self->data = allocator_borrow(self->size + data_size + CHAR_END_CHARACTER);
+    self->owned = true;
 #endif // ARENA_IMPLEMENTATION
 
     for (; buffer_index < index; ++buffer_index) {
@@ -553,7 +637,7 @@ void str_add_2(Str *const self, char const *const data, USize const data_size, U
     self->size += data_size;
     self->data[self->size] = '\0';
 
-    if (buffer != nullptr) {
+    if (buffer_owned && buffer != nullptr) {
 #ifdef ARENA_IMPLEMENTATION
         allocator_release((char*) buffer, self->allocator);
 #else
@@ -567,7 +651,13 @@ void str_add_2(Str *const self, char const *const data, USize const data_size, U
 void str_add_3(Str *const self, Str const *const data, USize const index) {
     trace_log_push(LOG_METADATA);
 
-    str_add_2(self, data->data, data->size, index);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* An empty data carries data->data == nullptr, which str_add_2 still (correctly)
+     * rejects; substitute a valid empty source so an empty add stays a no-op. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    str_add_2(self, data_buffer, data->size, index);
 
     trace_log_pop();
 }
@@ -657,7 +747,18 @@ bool str_compare_equal_2(Str const *const self, char const *const data, USize co
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Empty is data, not a caller bug. Settled here rather than delegated
+     * because an empty Str carries data == nullptr, and char_compare_equal_2
+     * still (correctly) rejects a null pointer - a null IS a caller bug. Two
+     * empties are equal; an empty and a non-empty are not. */
+    if (self->size == 0 || data_size == 0) {
+        bool const empty_match = self->size == data_size;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const match = char_compare_equal_2(self->data, self->size, (char*) data, data_size);
 
@@ -672,7 +773,11 @@ bool str_compare_equal_3(Str const *const self, Str const *const data) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const match = str_compare_equal_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_compare_equal_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const match = str_compare_equal_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -695,6 +800,17 @@ bool str_compare_equal_comptime_2(Str const *const self, char const *const data,
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_compare_equal_comptime_2 still (correctly)
+     * rejects. Comparing sizes leaks no more than the existing code already does. */
+    if (self->size == 0 || data_size == 0) {
+        bool const empty_match = self->size == data_size;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
+
     bool const match = char_compare_equal_comptime_2(self->data, self->size, (char*) data, data_size);
 
     trace_log_pop();
@@ -708,7 +824,11 @@ bool str_compare_equal_comptime_3(Str const *const self, Str const *const data) 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const match = str_compare_equal_comptime_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_compare_equal_comptime_2
+     * still (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const match = str_compare_equal_comptime_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -730,7 +850,15 @@ bool str_compare_iequal_2(Str const *const self, char const *const data, USize c
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* See str_compare_equal_2: empty is data, and an empty Str's data is null. */
+    if (self->size == 0 || data_size == 0) {
+        bool const empty_match = self->size == data_size;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const match = char_compare_iequal_2(self->data, self->size, data, data_size);
 
@@ -745,7 +873,11 @@ bool str_compare_iequal_3(Str const *const self, Str const *const data) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const match = str_compare_iequal_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_compare_iequal_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const match = str_compare_iequal_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -768,6 +900,17 @@ bool str_compare_iequal_comptime_2(Str const *const self, char const *const data
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_compare_iequal_comptime_2 still (correctly)
+     * rejects. Comparing sizes leaks no more than the existing code already does. */
+    if (self->size == 0 || data_size == 0) {
+        bool const empty_match = self->size == data_size;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
+
     bool const match = char_compare_iequal_comptime_2(self->data, self->size, (char*) data, data_size);
 
     trace_log_pop();
@@ -781,7 +924,11 @@ bool str_compare_iequal_comptime_3(Str const *const self, Str const *const data)
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const match = str_compare_iequal_comptime_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_compare_iequal_comptime_2
+     * still (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const match = str_compare_iequal_comptime_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -803,7 +950,17 @@ bool str_contains_2(Str const *const self, char const *const data, USize const d
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_contains_2 still (correctly) rejects.
+     * Only an empty needle can be found inside an empty haystack. */
+    if (self->size == 0) {
+        bool const empty_match = data_size == 0;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const value = char_contains_2(self->data, self->size, data, data_size);
 
@@ -817,7 +974,11 @@ bool str_contains_3(Str const *const self, Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const value = str_contains_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_contains_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const value = str_contains_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -837,20 +998,27 @@ void str_copy_2(Str *const self, char const *const data, USize const data_size) 
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
-    if (self->size == data_size) {
-        char_copy_2(self->data, data, data_size);
+    /* Copying self onto itself is a no-op, and must be caught before anything is
+     * released: str_copy_3(&s, &s) and str_copy_2(&s, s.data, s.size) both alias. */
+    if (data == self->data) {
+        trace_log_pop();
+
+        return;
+    }
+
+    /* The new value is built BEFORE the old buffer is released, never after. Copying
+     * first and releasing second is what keeps an aliasing source readable; the old
+     * order read from data after freeing the block data might point into. */
+    char *const old_data = self->data;
+    bool const old_owned = self->owned;
+
+    if (data_size == 0) {
+        self->data = nullptr;
+        self->size = 0;
+        self->owned = false;
     }
     else {
-        if (self->data != nullptr) {
-#ifdef ARENA_IMPLEMENTATION
-            allocator_release(self->data, self->allocator);
-#else
-            allocator_release(self->data);
-#endif // ARENA_IMPLEMENTATION
-        }
-
 #ifdef ARENA_IMPLEMENTATION
         if (self->allocator != nullptr) {
             *self = str_alloc_init_static(data, data_size, self->allocator);
@@ -863,6 +1031,14 @@ void str_copy_2(Str *const self, char const *const data, USize const data_size) 
 #endif // ARENA_IMPLEMENTATION
     }
 
+    if (old_owned && old_data != nullptr) {
+#ifdef ARENA_IMPLEMENTATION
+        allocator_release(old_data, self->allocator);
+#else
+        allocator_release(old_data);
+#endif // ARENA_IMPLEMENTATION
+    }
+
     trace_log_pop();
 }
 
@@ -871,7 +1047,11 @@ void str_copy_3(Str *const self, Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    str_copy_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_copy_2 still (correctly)
+     * rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    str_copy_2(self, data_buffer, data->size);
 
     trace_log_pop();
 }
@@ -882,9 +1062,27 @@ void str_delete(Str **const self) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "*self", (void*) *self);
 
+    /* Captured before the uninit so the struct goes back to whatever allocator produced
+     * it: str_alloc_new_* borrows the struct itself from the arena, and memory_delete
+     * would hand an interior pointer of the arena's block to free(). */
+#ifdef ARENA_IMPLEMENTATION
+    Arena *const allocator = (*self)->allocator;
+
+    str_uninit(*self);
+
+    if (allocator != nullptr) {
+        allocator_release((void*) *self, allocator);
+
+        *self = nullptr;
+    }
+    else {
+        memory_delete((void**) self);
+    }
+#else
     str_uninit(*self);
 
     memory_delete((void**) self);
+#endif // ARENA_IMPLEMENTATION
 
     trace_log_pop();
 }
@@ -910,7 +1108,17 @@ bool str_ends_with_2(Str const *const self, char const *const data, USize const 
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_ends_with_2 still (correctly) rejects.
+     * The empty suffix ends every string, the empty one included. */
+    if (self->size == 0) {
+        bool const empty_match = data_size == 0;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const value = char_ends_with_2(self->data, self->size, data, data_size);
 
@@ -924,7 +1132,11 @@ bool str_ends_with_3(Str const *const self, Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const value = str_ends_with_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_ends_with_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const value = str_ends_with_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -973,6 +1185,18 @@ USize str_find_2(Str const *const self, USize const self_index, char const *cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_find_3 still (correctly) rejects. Only an
+     * empty needle matches, and it does so at the one legal origin. */
+    if (self->size == 0) {
+        USize const empty_match = data_size == 0 && self_index == 0 ? 0 : CHAR_NPOS;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     USize const value = char_find_3(self->data, self->size, self_index, data, data_size);
 
@@ -986,7 +1210,11 @@ USize str_find_3(Str const *const self, USize const self_index, Str const *const
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    USize const value = str_find_2(self, self_index, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_find_2 still (correctly)
+     * rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    USize const value = str_find_2(self, self_index, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -1008,7 +1236,15 @@ USize str_find_any_2(Str const *const self, char const *const set, USize const s
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "set", (void*) set);
-    error_check_non_value_uint(LOG_METADATA, "set_size", set_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_find_first_2 still (correctly) rejects.
+     * An empty haystack offers no position for any of the set to match at. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return CHAR_NPOS;
+    }
 
     USize const value = char_find_first_2(self->data, self->size, set, set_size);
 
@@ -1031,6 +1267,16 @@ USize str_find_count_2(Str const *const self, char const *const data, USize cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_find_count_3 still (correctly) rejects.
+     * Nothing occurs inside an empty haystack, an empty needle included. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return 0;
+    }
 
     USize const value = char_find_count_3(self->data, self->size, data, data_size);
 
@@ -1054,7 +1300,16 @@ bool str_find_exists_2(Str const *const self, char const *const data, USize cons
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_find_exists_3 still (correctly) rejects. */
+    if (self->size == 0) {
+        bool const empty_match = data_size == 0;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const value = char_find_exists_3(self->data, self->size, data, data_size);
 
@@ -1068,7 +1323,11 @@ bool str_find_exists_3(Str const *const self, Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const value = str_find_exists_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_find_exists_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const value = str_find_exists_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -1089,6 +1348,17 @@ USize str_find_reverse_2(Str const *const self, USize const self_index, char con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_find_reverse_3 still (correctly) rejects. */
+    if (self->size == 0) {
+        USize const empty_match = data_size == 0 && self_index == 0 ? 0 : CHAR_NPOS;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     USize const value = char_find_reverse_3(self->data, self->size, self_index, data, data_size);
 
@@ -1123,6 +1393,7 @@ Str str_format(char const *const format, ...) {
 
             str.data = buffer;
             str.size = size;
+            str.owned = true;
         }
     }
 
@@ -1174,8 +1445,11 @@ Str str_from_numbers_int_1(ISize const number) {
 Str str_from_numbers_int_2(ISize const number, U8 const padding) {
     trace_log_push(LOG_METADATA);
 
+    /* Calls the shared helper directly, NOT str_alloc_from_numbers_int_2: that entry
+     * point null-checks its allocator, so routing a nullptr through it aborted every
+     * call to this function in an ARENA build. */
 #ifdef ARENA_IMPLEMENTATION
-    Str const str = str_alloc_from_numbers_int_2(number, padding, nullptr);
+    Str const str = _str_from_numbers_int(number, padding, nullptr);
 #else
     Str const str = _str_from_numbers_int(number, padding);
 #endif // ARENA_IMPLEMENTATION
@@ -1198,8 +1472,11 @@ Str str_from_numbers_uint_1(USize const number) {
 Str str_from_numbers_uint_2(USize const number, U8 const padding) {
     trace_log_push(LOG_METADATA);
 
+    /* Calls the shared helper directly, NOT str_alloc_from_numbers_uint_2: that entry
+     * point null-checks its allocator, so routing a nullptr through it aborted every
+     * call to this function in an ARENA build. */
 #ifdef ARENA_IMPLEMENTATION
-    Str const str = str_alloc_from_numbers_uint_2(number, padding, nullptr);
+    Str const str = _str_from_numbers_uint(number, padding, nullptr);
 #else
     Str const str = _str_from_numbers_uint(number, padding);
 #endif // ARENA_IMPLEMENTATION
@@ -1241,12 +1518,16 @@ Str str_init_2(char *const data) {
 
 Str str_init_3(char *const data, USize const data_size) {
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
+    /* A zero size yields a valid EMPTY Str rather than aborting: "" is a legal
+     * string value, and refusing it here made it impossible to even build the
+     * empty case that the comparison and search APIs must handle. */
     Str str = str_init_1();
 
+    /* A VIEW over caller memory - see the ownership note on Str in str.h. */
     str.data = data;
     str.size = data_size;
+    str.owned = false;
 
     return str;
 }
@@ -1256,7 +1537,11 @@ Str str_init_4(Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    Str const str = str_init_static(data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_init_static still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    Str const str = str_init_static(data_buffer, data->size);
 
     trace_log_pop();
 
@@ -1267,13 +1552,28 @@ Str str_init_static(char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* An empty source yields the plain empty Str rather than an owned zero-length
+     * buffer. _str_uninit can only release when size > 0 (Str views share the type
+     * with Str owners), so allocating here would strand the block forever. */
+    if (data_size == 0) {
+        Str const empty = str_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char *const char_new = memory_alloc(data_size + CHAR_END_CHARACTER);
 
     char_copy_3(char_new, data_size + CHAR_END_CHARACTER, data, data_size);
 
+    char_new[data_size] = '\0';
+
     Str str = str_init_3(char_new, data_size);
+
+    /* A COPY of the source, so this Str owns char_new. */
+    str.owned = true;
 
     trace_log_pop();
 
@@ -1295,15 +1595,36 @@ Str str_from_replace_2(Str const *const self, char const *const find, USize cons
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_non_value_uint(LOG_METADATA, "find_size", find_size);
     error_check_null(LOG_METADATA, "replace", (void*) replace);
+
+    /* Nothing in an empty Str can be replaced, and char_new_replace_2 rejects the
+     * nullptr one carries. An empty find pattern is not settled here: it reaches
+     * the replace helper, which answers it with a verbatim copy. */
+    if (self->size == 0) {
+        Str const empty = str_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char *const data = char_new_replace_2(self->data, self->size, find, find_size, replace, replace_size);
     Str buffer = str_init_1();
 
     if (data != nullptr) {
-        buffer.data = data;
-        buffer.size = char_length(data);
+        USize const data_size = char_length(data);
+
+        /* An all-consumed replacement ("abc" -> "") leaves an owned zero-length
+         * buffer that _str_uninit could never release, so it is freed here and the
+         * plain empty Str returned in its place. */
+        if (data_size == 0) {
+            memory_free(data);
+        }
+        else {
+            buffer.data = data;
+            buffer.size = data_size;
+            buffer.owned = true;
+        }
     }
 
     trace_log_pop();
@@ -1316,12 +1637,31 @@ Str str_from_trim(Str const *const self) {
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    /* Trimming an empty Str is empty; char_from_trim_2 rejects the nullptr it carries. */
+    if (self->size == 0) {
+        Str const empty = str_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
+
     char *const data = char_from_trim_2(self->data, self->size);
     Str buffer = str_init_1();
 
     if (data != nullptr) {
-        buffer.data = data;
-        buffer.size = char_length(data);
+        USize const data_size = char_length(data);
+
+        /* An all-whitespace source trims away to nothing, leaving an owned
+         * zero-length buffer that _str_uninit could never release. */
+        if (data_size == 0) {
+            memory_free(data);
+        }
+        else {
+            buffer.data = data;
+            buffer.size = data_size;
+            buffer.owned = true;
+        }
     }
 
     trace_log_pop();
@@ -1345,9 +1685,9 @@ Str str_join_2(Str const *const *const parts, USize const count, char const *con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "parts", (void*) parts);
-    error_check_non_value_uint(LOG_METADATA, "count", count);
     error_check_null(LOG_METADATA, "separator", (void*) separator);
 
+    /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
     Str str = str_init_1();
 
     for (USize i = 0; i < count; ++i) {
@@ -1393,12 +1733,15 @@ void str_move_2(Str *const self, char **const data, USize const data_size) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_null(LOG_METADATA, "*data", (void*) *data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     str_uninit(self);
 
+    /* A zero size needs no special case: the move takes ownership either way, and an
+     * owned buffer of size 0 is released correctly now that _str_uninit keys on the
+     * ownership flag rather than on the size. */
     self->data = *data;
     self->size = data_size;
+    self->owned = true;
 
     *data = nullptr;
 
@@ -1414,11 +1757,23 @@ void str_move_3(Str *const self, Str **const data) {
 
     str_uninit(self);
 
+#ifdef ARENA_IMPLEMENTATION
+    /* `allocator` does double duty: _str_uninit reads it to release the BUFFER, and
+     * str_delete reads it to release the STRUCT. A move therefore cannot simply adopt the
+     * source's - that would rewrite where the destination's own struct is believed to
+     * live, and str_delete would hand an arena interior pointer to free(). Crossing
+     * allocators is refused instead; within one allocator both readings agree. */
+    error_check_wrong_value(LOG_METADATA, "(*data)->allocator != self->allocator", (*data)->allocator != self->allocator);
+#endif // ARENA_IMPLEMENTATION
+
+    /* Ownership transfers with the buffer: moving a view yields a view. */
     self->data = (*data)->data;
     self->size = (*data)->size;
+    self->owned = (*data)->owned;
 
     (*data)->data = nullptr;
     (*data)->size = 0;
+    (*data)->owned = false;
 
     *data = nullptr;
 
@@ -1453,7 +1808,6 @@ Str* str_new_3(char *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     Str *const str = str_new_1();
 
@@ -1482,7 +1836,6 @@ Str* str_new_static(char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     Str *const str = str_new_1();
 
@@ -1521,7 +1874,35 @@ void str_remove(Str *const self, USize const index) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
+    /* Copy-on-write. char_remove_2 releases whatever buffer it is handed, so a VIEW has
+     * to become an owner first or the caller's memory - possibly a string literal - is
+     * freed. The copy also gives the replacement block a correct owned flag. */
+    if (!self->owned) {
+#ifdef ARENA_IMPLEMENTATION
+        if (self->allocator != nullptr) {
+            *self = str_alloc_init_static(self->data, self->size, self->allocator);
+        }
+        else {
+            *self = str_init_static(self->data, self->size);
+        }
+#else
+        *self = str_init_static(self->data, self->size);
+#endif // ARENA_IMPLEMENTATION
+    }
+
+    /* char_remove_2 borrows the replacement from the HEAP and free()s the old buffer,
+     * so an arena-backed Str has to go through the arena-aware twin or its block is
+     * released by the wrong allocator. Mirrors str_repeat's branch. */
+#ifdef ARENA_IMPLEMENTATION
+    if (self->allocator != nullptr) {
+        char_alloc_remove_2(&self->data, self->size, index, self->allocator);
+    }
+    else {
+        char_remove_2(&self->data, self->size, index);
+    }
+#else
     char_remove_2(&self->data, self->size, index);
+#endif // ARENA_IMPLEMENTATION
 
     self->size -= 1;
 
@@ -1532,7 +1913,17 @@ void str_repeat(Str *const self, USize const count) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "count", count);
+
+    /* Repeating 0 times yields the empty result. char_repeat_2/char_alloc_repeat_2
+     * still (correctly) reject count == 0, so it is settled here before either is
+     * reached, whether self starts empty or not. */
+    if (count == 0) {
+        str_uninit(self);
+
+        trace_log_pop();
+
+        return;
+    }
 
     if (str_empty(self)) {
         trace_log_pop();
@@ -1552,6 +1943,7 @@ void str_repeat(Str *const self, USize const count) {
 
         self->data = arena_buffer;
         self->size = new_size;
+        self->owned = true;
 
         trace_log_pop();
 
@@ -1565,6 +1957,7 @@ void str_repeat(Str *const self, USize const count) {
 
     self->data = buffer;
     self->size = new_size;
+    self->owned = true;
 
     trace_log_pop();
 }
@@ -1582,10 +1975,10 @@ void str_replace_2(Str *const self, char const *const data, USize const data_siz
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
     error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "self->size - index", self->size - index, "data_size >= self->size - index", data_size >= self->size - index);
 
+    /* Writing 0 bytes is a no-op; the loop below simply doesn't run. */
     for (USize i = 0; i < data_size; ++i) {
         self->data[index + i] = data[i];
     }
@@ -1599,7 +1992,11 @@ void str_replace_3(Str *const self, Str const *const data, USize const index) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    str_replace_2(self, data->data, data->size, index);
+    /* An empty data carries data->data == nullptr, which str_replace_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    str_replace_2(self, data_buffer, data->size, index);
 
     trace_log_pop();
 }
@@ -1656,7 +2053,19 @@ Str str_slice_range(Str const *const self, USize const from, USize const to) {
 
     buffer[buffer_size] = '\0';
 
-    Str const str = str_init_3(buffer, buffer_size);
+    /* buffer was borrowed here, not supplied by the caller, so this Str owns it -
+     * str_init_3 builds a VIEW by default, which would strand the block. The result
+     * must also carry the allocator it was borrowed FROM: str_init_3 leaves that null,
+     * so an arena slice would later be released through free(). */
+#ifdef ARENA_IMPLEMENTATION
+    Str str = self->allocator != nullptr
+        ? str_alloc_init_3(buffer, buffer_size, self->allocator)
+        : str_init_3(buffer, buffer_size);
+#else
+    Str str = str_init_3(buffer, buffer_size);
+#endif // ARENA_IMPLEMENTATION
+
+    str.owned = true;
 
     trace_log_pop();
 
@@ -1678,7 +2087,17 @@ Str str_split_2(Str const *const self, char const *const delimiter, USize const 
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
-    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
+
+    /* An empty delimiter marks no split point, so the whole string is the one
+     * token. An empty self has nothing to split either way. Both are settled
+     * here because char_find_3 rejects the nullptr an empty Str carries. */
+    if (self->size == 0 || delimiter_size == 0) {
+        Str const whole = self->size == 0 ? str_init_1() : str_init_static(self->data, self->size);
+
+        trace_log_pop();
+
+        return whole;
+    }
 
     USize const index = char_find_3(self->data, self->size, 0, (char*) delimiter, delimiter_size);
     USize const split_size = index == CHAR_NPOS ? self->size : index;
@@ -1694,7 +2113,11 @@ Str str_split_3(Str const *const self, Str const *const delimiter) {
 
     error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
 
-    Str const str = str_split_2(self, delimiter->data, delimiter->size);
+    /* An empty delimiter carries delimiter->data == nullptr, which str_split_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const delimiter_buffer = delimiter->size == 0 ? "" : delimiter->data;
+
+    Str const str = str_split_2(self, delimiter_buffer, delimiter->size);
 
     trace_log_pop();
 
@@ -1706,10 +2129,26 @@ bool str_split_next(Str const *const self, char const *const delimiter, USize co
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
-    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
     error_check_null(LOG_METADATA, "index", (void*) index);
     error_check_null(LOG_METADATA, "token_from", (void*) token_from);
     error_check_null(LOG_METADATA, "token_size", (void*) token_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr. An empty string yields exactly one empty token, so the
+     * walk reports it once and then reports exhaustion. */
+    if (self->size == 0) {
+        bool const first = *index != CHAR_NPOS;
+
+        if (first) {
+            *token_from = 0;
+            *token_size = 0;
+            *index = CHAR_NPOS;
+        }
+
+        trace_log_pop();
+
+        return first;
+    }
 
     bool const value = char_split_next(self->data, self->size, delimiter, delimiter_size, index, token_from, token_size);
 
@@ -1733,7 +2172,17 @@ bool str_starts_with_2(Str const *const self, char const *const data, USize cons
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Settled here rather than delegated because an empty Str carries
+     * data == nullptr, which char_starts_with_2 still (correctly) rejects.
+     * The empty prefix begins every string, the empty one included. */
+    if (self->size == 0) {
+        bool const empty_match = data_size == 0;
+
+        trace_log_pop();
+
+        return empty_match;
+    }
 
     bool const value = char_starts_with_2(self->data, self->size, data, data_size);
 
@@ -1747,7 +2196,11 @@ bool str_starts_with_3(Str const *const self, Str const *const data) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    bool const value = str_starts_with_2(self, data->data, data->size);
+    /* An empty data carries data->data == nullptr, which str_starts_with_2 still
+     * (correctly) rejects; substitute a valid empty source. */
+    char const *const data_buffer = data->size == 0 ? "" : data->data;
+
+    bool const value = str_starts_with_2(self, data_buffer, data->size);
 
     trace_log_pop();
 
@@ -1758,6 +2211,14 @@ FSize str_to_numbers_float(Str const *const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* An empty Str carries data == nullptr and a size of 0, both of which
+     * char_to_numbers_float_2 rejects. Parsing nothing yields nothing. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return 0.0;
+    }
 
     FSize const value = char_to_numbers_float_2(self->data, self->size);
 
@@ -1771,6 +2232,14 @@ ISize str_to_numbers_int(Str const *const self) {
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    /* An empty Str carries data == nullptr and a size of 0, both of which
+     * char_to_numbers_int_2 rejects. Parsing nothing yields nothing. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return 0;
+    }
+
     ISize const value = char_to_numbers_int_2(self->data, self->size);
 
     trace_log_pop();
@@ -1782,6 +2251,14 @@ USize str_to_numbers_uint(Str const *const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* An empty Str carries data == nullptr and a size of 0, both of which
+     * char_to_numbers_uint_2 rejects. Parsing nothing yields nothing. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return 0;
+    }
 
     USize const value = char_to_numbers_uint_2(self->data, self->size);
 

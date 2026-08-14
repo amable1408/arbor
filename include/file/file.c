@@ -1,37 +1,239 @@
 #include <file/file.h>
 
-static String _file_align_read_to(File *const self, USize const padding) {
+/*
+ * Whether an open handle is a regular file.
+ *
+ * glibc's fopen SUCCEEDS on a directory. file_get_size then seeks to the end of
+ * it and ftell reports LONG_MAX, so the readers below would ask the allocator
+ * for 2^63 bytes and die there - a config path pointing at a folder became a
+ * silent process death on Linux, while the same path merely failed to open on
+ * Windows. Dropping the old file_exists_1 pre-check was right (it was racy), but
+ * it also removed the only S_ISREG filter, so the test belongs here instead.
+ */
+static bool _file_is_regular(File *const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
-    USize const file_size = file_get_size(self);
+    bool regular = true;
 
-    USize const file_buffer_size = file_size + (padding - (file_size % padding));
+    #ifdef __linux__
+    struct stat info = DEFAULT_INITIALIZATION;
+
+    regular = fstat(fileno(self), &info) == 0 && S_ISREG(info.st_mode);
+    #endif
+    // Windows needs no test: its fopen already refuses a directory, so a handle
+    // in hand is a real file.
+
+    trace_log_pop();
+
+    return regular;
+}
+
+static String _file_align_read_to(File *const self, USize const padding) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_non_value_uint(LOG_METADATA, "padding", padding);
+
+    // Same contract as the plain readers: an unopenable path, a directory, and a
+    // file with nothing in it all report rather than end the process. This was
+    // the one reader not collapsed onto the shared helpers, and it was the one
+    // that still aborted - file_read_4 rejects a zero count one frame lower.
+    USize file_size = memory_empty((void*) self) || !_file_is_regular(self) ? 0 : file_get_size(self);
+
+    /* Over the cap is refused as if the file were empty, so this reader keeps the
+     * same no-abort promise as the other two (string_init_2 below allocates
+     * through the aborting memory_alloc). */
+    if (file_size > FILE_READ_BYTES_MAX) {
+        log_message_1(LOG_LEVEL_WARN, "file: refusing to read %llu bytes, over the FILE_READ_BYTES_MAX limit\n", (unsigned long long) file_size);
+
+        file_size = 0;
+    }
+
+    if (file_size == 0) {
+        // Still a padded, zeroed buffer rather than an empty String: the whole
+        // promise of this reader is that a vector load past the content is in
+        // bounds, and a caller scanning an empty document still issues one.
+        String empty_buffer = string_init_2(padding * 2);
+
+        memory_set(string_get_data(&empty_buffer), padding * 2, 0);
+
+        trace_log_pop();
+
+        return empty_buffer;
+    }
+
+    // Rounded up to a padding multiple AND given one more whole block. The
+    // round-up alone is not enough for the caller this exists for: a SIMD
+    // scanner that starts at a header offset runs its last load up to
+    // file_size + padding, and a file whose size is already a multiple of the
+    // padding would get only a single spare byte. The extra block is what makes
+    // "read one vector past the last byte" safe by construction.
+    USize const file_buffer_size = file_size + (padding - (file_size % padding)) + padding;
 
     String file_buffer = string_init_2(file_buffer_size);
 
-    file_read_3(self, &file_buffer);
+    // Not file_read_3: its count is the capacity, and asking for the padding
+    // back from the file is how the size ends up wrong on a short read.
+    file_read_4(self, &file_buffer, file_size);
+
+    // The slack is zeroed rather than left as whatever the allocator held, so a
+    // vector load past the content sees delimiters that are not there instead
+    // of stale bytes that may look like one.
+    memory_set(string_get_data(&file_buffer) + string_get_size(&file_buffer), file_buffer_size - string_get_size(&file_buffer), 0);
 
     trace_log_pop();
 
     return file_buffer;
 }
 
-static String _file_read_to(File *const self) {
+/*
+ * Close a handle only if there is one.
+ *
+ * file_close treats a null handle as a programming error and ends the process.
+ * The by-path readers now accept that an open can simply fail, so they need a
+ * close that accepts it too.
+ */
+static void _file_close_try(File **const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    if (!memory_empty((void*) *self)) {
+        file_close(self);
+    }
+
+    trace_log_pop();
+}
+
+static String _file_read_to(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    // A handle that could not be opened, a handle that is not a regular file,
+    // and a file with nothing in it all read as an empty String rather than
+    // ending the process. Callers detect failure by testing the returned size,
+    // and that test only becomes reachable because of these guards.
+    if (memory_empty((void*) self) || !_file_is_regular(self)) {
+        trace_log_pop();
+
+        return string_init_1();
+    }
+
     USize const file_size = file_get_size(self);
 
-    String file_buffer = string_init_2(file_size);
+    // string_init_2 rejects a zero capacity, and there is nothing to read.
+    if (file_size == 0) {
+        trace_log_pop();
 
-    file_read_3(self, &file_buffer);
+        return string_init_1();
+    }
+
+    /* Refused like an unreadable file, and for the same reason the raw reader
+     * refuses it: string_init_2 allocates through memory_alloc, which aborts
+     * instead of failing, so an outsized file would end the process rather than
+     * report. This reader is the one with real callers, so the cap has to live
+     * here too - not only in _file_read_to_raw. */
+    if (file_size > FILE_READ_BYTES_MAX) {
+        log_message_1(LOG_LEVEL_WARN, "file: refusing to read %llu bytes, over the FILE_READ_BYTES_MAX limit\n", (unsigned long long) file_size);
+
+        trace_log_pop();
+
+        return string_init_1();
+    }
+
+    // One byte past the content, so the buffer is a valid C string. Callers
+    // hand string_get_data straight to strlen-based APIs, and a read that
+    // filled the allocation exactly would leave them running off the end.
+    String file_buffer = string_init_2(file_size + CHAR_END_CHARACTER);
+
+    // file_read_4 rather than file_read_3: the latter reads the capacity, which
+    // is one byte more than the file holds.
+    file_read_4(self, &file_buffer, file_size);
+
+    // Unconditional on purpose (see the style guide's terminator rule): a
+    // text-mode fread compacts CRLF in place and leaves stale bytes past the count
+    // it reports, so this slot is dirty despite the always-zeroed allocation.
+    // The count actually read - not file_size - is where the content ends.
+    string_get_data(&file_buffer)[string_get_size(&file_buffer)] = '\0';
 
     trace_log_pop();
 
     return file_buffer;
+}
+
+/*
+ * A whole file as an owned, NUL-terminated raw buffer.
+ *
+ * Returns a buffer the caller frees whether or not the file could be opened, so
+ * that a failed read is reported by an empty string rather than by a null the
+ * caller has no reason to expect.
+ */
+static char* _file_read_to_raw(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    USize file_size = memory_empty((void*) self) || !_file_is_regular(self) ? 0 : file_get_size(self);
+
+    /* This function's whole contract is that a read it cannot perform is reported
+     * as an empty buffer, never as a crash - but memory_alloc aborts when malloc
+     * fails, so sizing it straight from the file made that promise false for any
+     * file larger than free memory. Refuse the outsized file the same way a
+     * missing one is refused, and take the allocation non-abortively. */
+    if (file_size > FILE_READ_BYTES_MAX) {
+        log_message_1(LOG_LEVEL_WARN, "file: refusing to read %llu bytes, over the FILE_READ_BYTES_MAX limit\n", (unsigned long long) file_size);
+
+        file_size = 0;
+    }
+
+    char *file_buffer = (char*) memory_try_alloc(file_size + CHAR_END_CHARACTER);
+
+    /* Out of memory for the content still owes the caller the empty buffer this
+     * function promises - callers are documented never to receive null - so fall
+     * back to the terminator alone. That one is taken with memory_alloc on
+     * purpose: a process that cannot spare a single byte is beyond anything this
+     * function could report, and aborting there matches the framework's policy. */
+    if (memory_empty(file_buffer)) {
+        log_message_1(LOG_LEVEL_WARN, "file: not enough memory to read %llu bytes\n", (unsigned long long) file_size);
+
+        file_size   = 0;
+        file_buffer = (char*) memory_alloc(CHAR_END_CHARACTER);
+    }
+
+    // file_read_1 rejects a zero count, and an empty file has nothing to put in
+    // the buffer anyway - the terminator below is then the whole content.
+    USize const read_size = file_size > 0 ? file_read_1(self, (void*) file_buffer, sizeof(Byte), file_size) : 0;
+
+    // Unconditional on purpose (see the style guide's terminator rule): a
+    // text-mode fread compacts CRLF in place and leaves stale bytes past the count
+    // it reports, so this slot is dirty despite the always-zeroed allocation.
+    file_buffer[read_size] = '\0';
+
+    trace_log_pop();
+
+    return file_buffer;
+}
+
+/*
+ * A whole file as a Str.
+ */
+static Str _file_read_to_str(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    String file_buffer = _file_read_to(self);
+
+    // str_init_3 takes ownership of the buffer rather than copying it, and
+    // rejects a zero size - so an empty read has to release the String here or
+    // it is leaked on the one path that cannot hand it over.
+    if (string_get_size(&file_buffer) == 0) {
+        string_uninit(&file_buffer);
+
+        trace_log_pop();
+
+        return str_init_1();
+    }
+
+    trace_log_pop();
+
+    return str_init_3(string_get_data(&file_buffer), string_get_size(&file_buffer));
 }
 
 void file_at(File *const self, USize const index, File_Position const position) {
@@ -102,7 +304,12 @@ bool file_exists_1(char const *const file_name) {
     bool exists = false;
 
     #ifdef __linux__
-    exists = true;
+    // Was `exists = true;` unconditionally, which reported every path as present
+    // - including paths that are not. Every caller guarding a read with this
+    // function was therefore unguarded on Linux.
+    struct stat info = DEFAULT_INITIALIZATION;
+
+    exists = stat(file_name, &info) == 0 && S_ISREG(info.st_mode);
     #elif _WIN32
     DWORD dwAttrib = GetFileAttributes((LPCSTR) file_name);
 
@@ -162,7 +369,7 @@ char* file_extension_1(char const *const path) {
 
     trace_log_pop();
 
-    return (char*) (dot != nullptr ? dot : "");
+    return (char*) (!memory_empty((void*) dot) ? dot : "");
 }
 
 USize file_get_size(File *const self) {
@@ -181,7 +388,14 @@ USize file_get_size(File *const self) {
 #elif _WIN32
     HANDLE _handle = (HANDLE) _get_osfhandle(fileno(self));
     
-    GetFileSizeEx(_handle, (PLARGE_INTEGER) &file_size);
+    // Into a LARGE_INTEGER and then assigned, never straight into file_size:
+    // GetFileSizeEx always writes 8 bytes, so casting a USize to
+    // PLARGE_INTEGER overwrites 4 bytes of stack past it on a 32-bit target.
+    LARGE_INTEGER _file_size = DEFAULT_INITIALIZATION;
+
+    if (GetFileSizeEx(_handle, &_file_size)) {
+        file_size = (USize) _file_size.QuadPart;
+    }
 #endif
 
     trace_log_pop();
@@ -277,7 +491,7 @@ File* file_open_1(char const *const file_name, char const *const file_mode) {
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
     error_check_null(LOG_METADATA, "file_mode", (void*) file_mode);
 
-    File *file = fopen(file_name, file_mode);
+    File *file = file_open_try_1(file_name, file_mode);
 
     error_check_null(LOG_METADATA, "file", (void*) file);
 
@@ -310,6 +524,50 @@ File* file_open_3(String const *const file_name, char const *const file_mode) {
     return file;
 }
 
+File* file_open_try_1(char const *const file_name, char const *const file_mode) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+    error_check_null(LOG_METADATA, "file_mode", (void*) file_mode);
+
+    // No error_check_null on the result: a path that is not there is an ordinary
+    // outcome to report, not a programming error to abort on. This is what makes
+    // the difference race-free - testing file_exists_1 first would leave a window
+    // in which the file is deleted between the test and the open.
+    // CONTRACT (file.h): nothing may run between a failed fopen and the return
+    // that could overwrite errno / GetLastError - callers classify the failure
+    // from that state.
+    File *file = fopen(file_name, file_mode);
+
+    trace_log_pop();
+
+    return file;
+}
+
+File* file_open_try_2(Str const *const file_name, char const *const file_mode) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+
+    File *file = file_open_try_1(str_get_data(file_name), file_mode);
+
+    trace_log_pop();
+
+    return file;
+}
+
+File* file_open_try_3(String const *const file_name, char const *const file_mode) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+
+    File *file = file_open_try_1(string_get_data(file_name), file_mode);
+
+    trace_log_pop();
+
+    return file;
+}
+
 File* file_open_wait_1(char const *const file_name, char const *const file_mode, U32 const ms) {
     trace_log_push(LOG_METADATA);
 
@@ -328,7 +586,10 @@ File* file_open_wait_1(char const *const file_name, char const *const file_mode,
                 break;
             }
             #ifdef __linux__
-            sleep(ms);
+            // usleep, not sleep: the parameter is documented in milliseconds and
+            // sleep takes SECONDS, so every caller waited a thousand times too
+            // long - a 30 ms retry became half a minute.
+            usleep((useconds_t) ms * 1000);
             #elif _WIN32
             Sleep(ms);
             #endif
@@ -407,20 +668,40 @@ void file_read_4(File *const self, String *const data, USize const data_count) {
     trace_log_pop();
 }
 
-String file_align_read_to_string(char const *const file_name, U16 const padding) {
+char* file_read_all_1(File *const self) {
     trace_log_push(LOG_METADATA);
 
-    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+    error_check_null(LOG_METADATA, "self", (void*) self);
 
-    File *file = file_open_1(file_name, "r");
-
-    String const file_buffer = _file_align_read_to(file, padding);
-
-    file_close(&file);
+    char *const file_buffer = _file_read_to_raw(self);
 
     trace_log_pop();
 
-    return (String) file_buffer;
+    return file_buffer;
+}
+
+Str file_read_all_2(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    Str const file_buffer = _file_read_to_str(self);
+
+    trace_log_pop();
+
+    return file_buffer;
+}
+
+String file_read_all_3(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    String const file_buffer = _file_read_to(self);
+
+    trace_log_pop();
+
+    return file_buffer;
 }
 
 char* file_read_to_char(char const *const file_name) {
@@ -428,19 +709,15 @@ char* file_read_to_char(char const *const file_name) {
 
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
 
-    File *file = file_open_1(file_name, "r");
+    File *file = file_open_try_1(file_name, "r");
 
-    USize const file_size = file_get_size(file);
+    char *const file_buffer = _file_read_to_raw(file);
 
-    char *file_buffer = memory_alloc(file_size + CHAR_END_CHARACTER);
-    
-    file_read_1(file, (void*) file_buffer, sizeof(Byte), file_size);
-
-    file_close(&file);
+    _file_close_try(&file);
 
     trace_log_pop();
 
-    return (char*) file_buffer;
+    return file_buffer;
 }
 
 Str file_read_to_str(char const *const file_name) {
@@ -448,15 +725,15 @@ Str file_read_to_str(char const *const file_name) {
 
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
 
-    File *file = file_open_1(file_name, "r");
+    File *file = file_open_try_1(file_name, "r");
 
-    String const temp = _file_read_to(file);
+    Str const file_buffer = _file_read_to_str(file);
 
-    file_close(&file);
+    _file_close_try(&file);
 
     trace_log_pop();
 
-    return str_init_3(string_get_data(&temp), string_get_size(&temp));
+    return file_buffer;
 }
 
 String file_read_to_string(char const *const file_name) {
@@ -464,11 +741,27 @@ String file_read_to_string(char const *const file_name) {
 
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
 
-    File *file = file_open_1(file_name, "r");
+    File *file = file_open_try_1(file_name, "r");
 
     String const file_buffer = _file_read_to(file);
 
-    file_close(&file);
+    _file_close_try(&file);
+
+    trace_log_pop();
+
+    return file_buffer;
+}
+
+String file_align_read_to_string(char const *const file_name, U16 const padding) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+
+    File *file = file_open_try_1(file_name, "r");
+
+    String const file_buffer = _file_align_read_to(file, padding);
+
+    _file_close_try(&file);
 
     trace_log_pop();
 
@@ -482,17 +775,13 @@ char* file_read_to_char_wait(char const *const file_name, U32 const ms) {
 
     File *file = file_open_wait_1(file_name, "r", ms);
 
-    USize const file_size = file_get_size(file);
+    char *const file_buffer = _file_read_to_raw(file);
 
-    char *file_buffer = memory_alloc(file_size + CHAR_END_CHARACTER);
-    
-    file_read_1(file, (void*) file_buffer, sizeof(Byte), file_size);
-
-    file_close(&file);
+    _file_close_try(&file);
 
     trace_log_pop();
 
-    return (char*) file_buffer;
+    return file_buffer;
 }
 
 Str file_read_to_str_wait(char const *const file_name, U32 const ms) {
@@ -502,13 +791,13 @@ Str file_read_to_str_wait(char const *const file_name, U32 const ms) {
 
     File *file = file_open_wait_1(file_name, "r", ms);
 
-    String const temp = _file_read_to(file);
+    Str const file_buffer = _file_read_to_str(file);
 
-    file_close(&file);
+    _file_close_try(&file);
 
     trace_log_pop();
 
-    return str_init_3(string_get_data(&temp), string_get_size(&temp));
+    return file_buffer;
 }
 
 String file_read_to_string_wait(char const *const file_name, U32 const ms) {
@@ -520,11 +809,23 @@ String file_read_to_string_wait(char const *const file_name, U32 const ms) {
 
     String const file_buffer = _file_read_to(file);
 
-    file_close(&file);
+    _file_close_try(&file);
 
     trace_log_pop();
 
-    return (String) file_buffer;
+    return file_buffer;
+}
+
+bool file_regular(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    bool const regular = _file_is_regular(self);
+
+    trace_log_pop();
+
+    return regular;
 }
 
 bool file_size_1(char const *const file_name, USize *const out) {

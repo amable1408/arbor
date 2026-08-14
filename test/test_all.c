@@ -1,21 +1,54 @@
-#include <test/test.h>
+#ifndef _WIN32
+// symlink() in the cycle-guard fixture. Under -std=c23 an implicit declaration is an error,
+// not a warning, so without this the suite does not compile on Linux at all.
+#include <unistd.h>
+#endif // _WIN32
 
 #include "../src/arbor.h"
+#include <test/test.h>
 
 /* Phases 0-3 coverage: the by-path file metadata primitives (file_size / file_modified),
  * the arbor_run skeleton, the walk (filtering, depth, glob include/exclude, dirs-only),
  * every format renderer, and the detail columns / summary. */
 
+// Fixture helpers guard their fopen because a failed one (read-only cwd, full disk, a handle
+// Windows has not released yet) otherwise dereferences null and takes the whole suite down
+// with a segfault - losing every result, including the cases that had already passed. Guarded,
+// the fixture is simply absent and the assertions that depend on it fail and name themselves.
 static void _write_file(char const *const path) {
     FILE *const handle = fopen(path, "wb");
+
+    if (handle == nullptr) {
+        return;
+    }
 
     fputs("x\n", handle);
     fclose(handle);
 }
 
+// Same guard, for a fixture whose exact bytes matter (a path list, or a file of a known size).
+static void _write_text(char const *const path, char const *const text) {
+    FILE *const handle = fopen(path, "wb");
+
+    if (handle == nullptr) {
+        return;
+    }
+
+    fputs(text, handle);
+    fclose(handle);
+}
+
 static void _render_to_buffer(ArborOptions *const options, char *const buffer, USize const capacity) {
     char const *const path = "arbor_test_out.tmp";
-    FILE *const handle      = fopen(path, "w+b");
+    FILE *const handle     = fopen(path, "w+b");
+
+    // Leave the buffer as a valid empty string: every caller reads it with char_contains_1 /
+    // char_find_1 immediately afterwards, so it must never be left uninitialized.
+    if (handle == nullptr) {
+        buffer[0] = '\0';
+
+        return;
+    }
 
     options->out = handle;
     arbor_run(options);
@@ -52,9 +85,17 @@ static void _test_file_metadata(Test *const test) {
     test_case_begin(test, "file_size / file_modified by path");
 
     char const *const path = "arbor_fileprim.tmp";
-    FILE *const handle      = fopen(path, "wb");
+    FILE *const handle     = fopen(path, "wb");
 
     test_expect_true(test, "temp file opened", handle != nullptr);
+
+    // The assertion above records the failure; this returns on it. Without the return the
+    // check reads as a guard while providing none - the very next line would deref null.
+    if (handle == nullptr) {
+        test_case_end(test);
+
+        return;
+    }
 
     fwrite("hello world", 1, 11, handle);
     fclose(handle);
@@ -91,6 +132,14 @@ static void _test_arbor_skeleton(Test *const test) {
 
     // An explicit empty-string root must default to "." (like nullptr), never abort.
     FILE *const sink = fopen("arbor_empty_root.tmp", "wb");
+
+    test_expect_true(test, "sink opened", sink != nullptr);
+
+    if (sink == nullptr) {
+        test_case_end(test);
+
+        return;
+    }
 
     options.root   = "";
     options.format = ARBOR_FORMAT_PATHS;
@@ -515,10 +564,7 @@ static void _test_arbor_from_file(Test *const test) {
     test_case_begin(test, "--from-file builds the tree from a path list");
 
     char const *const list_path = "arbor_paths.tmp";
-    FILE *const list             = fopen(list_path, "wb");
-
-    fputs("x/y/a.txt\nx/z.txt\nw.txt\n", list);
-    fclose(list);
+    _write_text(list_path, "x/y/a.txt\nx/z.txt\nw.txt\n");
 
     char buffer[4096]    = DEFAULT_INITIALIZATION;
     ArborOptions options = DEFAULT_INITIALIZATION;
@@ -585,6 +631,394 @@ static void _test_arbor_print0(Test *const test) {
     test_expect_true(test, "root still present", char_contains_1(buffer, "arbor_test_tree"));
 
     _remove_tree();
+
+    test_case_end(test);
+}
+
+/* Tier 2 (v1.1.0): --filelimit / --min-size, --sort none / --no-dirs-first, the metadata
+ * envelope, the per-format polish, and multiple roots. */
+
+static void _test_arbor_filelimit(Test *const test) {
+    test_case_begin(test, "--filelimit stops the descent and says so");
+
+    // wide/ shows 3 entries but CONTAINS 5 (two are dotfiles). The root shows 2. That gap is
+    // deliberate: it is what separates counting the directory from counting the output.
+    dir_create_1("arbor_fl_tree");
+    dir_create_1("arbor_fl_tree/wide");
+    _write_file("arbor_fl_tree/solo.txt");
+    _write_file("arbor_fl_tree/wide/aa.txt");
+    _write_file("arbor_fl_tree/wide/bb.txt");
+    _write_file("arbor_fl_tree/wide/cc.txt");
+    _write_file("arbor_fl_tree/wide/.h1");
+    _write_file("arbor_fl_tree/wide/.h2");
+
+    char buffer[4096]    = DEFAULT_INITIALIZATION;
+    ArborOptions options = DEFAULT_INITIALIZATION;
+
+    options.root   = "arbor_fl_tree";
+    options.format = ARBOR_FORMAT_TREE;
+    options.color  = ARBOR_COLOR_NEVER;
+
+    options.filelimit = 3;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "at the limit still descends", char_contains_1(buffer, "aa.txt"));
+
+    // The counting rule itself: wide/ holds 5 entries but shows 3, so a limit of 3 must NOT
+    // cut it. Counting raw directory contents would, and the reader would see "(...)" on a
+    // directory visibly holding three files. Fails if the pre-pass ever reverts to `count`.
+    test_expect_false(test, "hidden entries do not count toward the limit", char_contains_1(buffer, "(...)"));
+
+    // A limit of 2 does cut wide/ (3 shown) while leaving the root (2 shown) alone - which
+    // proves the cut is per-directory rather than a whole-run switch.
+    options.filelimit = 2;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "cut directory still listed",   char_contains_1(buffer, "wide"));
+    test_expect_false(test, "cut directory not descended", char_contains_1(buffer, "aa.txt"));
+    test_expect_true(test, "sibling of the cut survives",  char_contains_1(buffer, "solo.txt"));
+
+    // The marker is NOT gated on --counts: without it a cut directory is indistinguishable
+    // from an empty one. This assertion is the whole reason filelimited exists as its own
+    // flag rather than reusing `truncated`.
+    test_expect_true(test, "cut is marked (...) without --counts", char_contains_1(buffer, "(...)"));
+
+    // With -a the two dotfiles become visible, so wide/ now shows 5 and the same limit of 3
+    // that spared it above must now cut it - the other direction of the same rule.
+    options.filelimit = 3;
+    options.all       = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "-a makes the hidden entries count", char_contains_1(buffer, "aa.txt"));
+    options.all = false;
+
+    // The root itself: it never passes through the child loop, so its cut has to be marked
+    // separately or the output is a bare name with no explanation at all.
+    options.filelimit = 2;
+    options.root      = "arbor_fl_tree/wide";
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "cut root is marked (...)",  char_contains_1(buffer, "(...)"));
+    test_expect_false(test, "cut root has no children", char_contains_1(buffer, "aa.txt"));
+
+    // json carries the machine-readable form of the same fact.
+    options.format = ARBOR_FORMAT_JSON;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "json marks the cut", char_contains_1(buffer, "\"truncated\": true"));
+
+    // The path-list tree has no walk to stop, so it takes the other code path entirely.
+    // Names are chosen so no one is a substring of another (a "lone.txt" sibling would make
+    // a search for "one.txt" pass whatever the filter did).
+    char const *const list_path = "arbor_filelimit.tmp";
+    _write_text(list_path, "many/aa.txt\nmany/bb.txt\nmany/cc.txt\nsolo.txt\n");
+
+    options.root      = "listroot";
+    options.from_file = list_path;
+    options.format    = ARBOR_FORMAT_PATHS;
+    options.filelimit = 2;
+
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "from-file keeps the cut directory", char_contains_1(buffer, "listroot/many"));
+    test_expect_false(test, "from-file drops its 3 children",   char_contains_1(buffer, "aa.txt"));
+    test_expect_true(test, "from-file keeps the small sibling", char_contains_1(buffer, "solo.txt"));
+
+    remove(list_path);
+    remove("arbor_fl_tree/solo.txt");
+    remove("arbor_fl_tree/wide/aa.txt");
+    remove("arbor_fl_tree/wide/bb.txt");
+    remove("arbor_fl_tree/wide/cc.txt");
+    remove("arbor_fl_tree/wide/.h1");
+    remove("arbor_fl_tree/wide/.h2");
+    dir_remove_1("arbor_fl_tree/wide");
+    dir_remove_1("arbor_fl_tree");
+
+    test_case_end(test);
+}
+
+static void _test_arbor_min_size(Test *const test) {
+    test_case_begin(test, "--min-size drops small files only");
+
+    dir_create_1("arbor_size_tree");
+    dir_create_1("arbor_size_tree/sub");
+
+    _write_text("arbor_size_tree/small.txt", "ab");
+    _write_text("arbor_size_tree/sub/big.txt", "0123456789abcdef");
+
+    char buffer[4096]    = DEFAULT_INITIALIZATION;
+    ArborOptions options = DEFAULT_INITIALIZATION;
+
+    options.root   = "arbor_size_tree";
+    options.format = ARBOR_FORMAT_TREE;
+    options.color  = ARBOR_COLOR_NEVER;
+
+    options.min_size = 0;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "0 means no threshold", char_contains_1(buffer, "small.txt"));
+
+    options.min_size = 8;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "2-byte file dropped", char_contains_1(buffer, "small.txt"));
+    test_expect_true(test, "16-byte file kept",    char_contains_1(buffer, "big.txt"));
+
+    // A directory is never measured against the threshold: its size is unknown until its
+    // contents are walked, and dropping it would hide everything beneath it - including the
+    // big.txt that has to survive above.
+    test_expect_true(test, "directory never dropped by size", char_contains_1(buffer, "sub"));
+
+    // Excluded rather than hidden: like --exclude, a dropped file must not feed --du either,
+    // or the totals would describe a tree the output does not show.
+    options.format     = ARBOR_FORMAT_JSON;
+    options.du         = true;
+    options.show_bytes = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "du total excludes the dropped file", char_contains_1(buffer, "\"size\": 16"));
+
+    remove("arbor_size_tree/small.txt");
+    remove("arbor_size_tree/sub/big.txt");
+    dir_remove_1("arbor_size_tree/sub");
+    dir_remove_1("arbor_size_tree");
+
+    test_case_end(test);
+}
+
+static void _test_arbor_sort_none(Test *const test) {
+    test_case_begin(test, "--sort none keeps source order; --no-dirs-first ungroups");
+
+    // --from-file gives a DETERMINISTIC source order (the order of the lines), which a disk
+    // walk cannot promise across filesystems - so the "unsorted" claim is actually testable.
+    char const *const list_path = "arbor_order.tmp";
+    _write_text(list_path, "zebra.txt\nalpha.txt\n");
+
+    char buffer[4096]    = DEFAULT_INITIALIZATION;
+    ArborOptions options = DEFAULT_INITIALIZATION;
+
+    options.root      = "orderroot";
+    options.from_file = list_path;
+    options.format    = ARBOR_FORMAT_PATHS;
+    options.color     = ARBOR_COLOR_NEVER;
+
+    options.sort = ARBOR_SORT_NAME;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "name sort puts alpha before zebra",
+        char_find_1(buffer, 0, "alpha.txt") < char_find_1(buffer, 0, "zebra.txt"));
+
+    options.sort = ARBOR_SORT_NONE;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "none keeps zebra before alpha",
+        char_find_1(buffer, 0, "zebra.txt") < char_find_1(buffer, 0, "alpha.txt"));
+
+    // --reverse still applies with no sort key: it reverses the source order.
+    options.reverse = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "none + reverse flips source order",
+        char_find_1(buffer, 0, "alpha.txt") < char_find_1(buffer, 0, "zebra.txt"));
+    options.reverse = false;
+
+    remove(list_path);
+
+    // --no-dirs-first: a fixture where the file sorts BEFORE the directory by name, so the
+    // grouping and the sort key disagree and the flag has something to change.
+    dir_create_1("arbor_group_tree");
+    dir_create_1("arbor_group_tree/zdir");
+    _write_file("arbor_group_tree/afile.txt");
+
+    ArborOptions group = DEFAULT_INITIALIZATION;
+
+    group.root   = "arbor_group_tree";
+    group.format = ARBOR_FORMAT_PATHS;
+    group.color  = ARBOR_COLOR_NEVER;
+
+    _render_to_buffer(&group, buffer, sizeof(buffer));
+    test_expect_true(test, "directories lead by default",
+        char_find_1(buffer, 0, "zdir") < char_find_1(buffer, 0, "afile.txt"));
+
+    group.no_dirs_first = true;
+    _render_to_buffer(&group, buffer, sizeof(buffer));
+    test_expect_true(test, "no-dirs-first sorts them together",
+        char_find_1(buffer, 0, "afile.txt") < char_find_1(buffer, 0, "zdir"));
+
+    remove("arbor_group_tree/afile.txt");
+    dir_remove_1("arbor_group_tree/zdir");
+    dir_remove_1("arbor_group_tree");
+
+    test_case_end(test);
+}
+
+static void _test_arbor_meta(Test *const test) {
+    test_case_begin(test, "--meta envelope is opt-in");
+
+    _make_tree();
+
+    char buffer[8192]    = DEFAULT_INITIALIZATION;
+    ArborOptions options = DEFAULT_INITIALIZATION;
+
+    options.root   = "arbor_test_tree";
+    options.format = ARBOR_FORMAT_JSON;
+    options.color  = ARBOR_COLOR_NEVER;
+
+    // THE compatibility regression test. The envelope changes the shape every existing json
+    // consumer parses, so it must be absent unless asked for - if this ever fails, the
+    // release is a MAJOR, not the MINOR it is versioned as.
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "no envelope by default",  char_contains_1(buffer, "\"arbor\""));
+    test_expect_false(test, "no tree key by default",  char_contains_1(buffer, "\"tree\""));
+    test_expect_true(test, "bare object by default",   buffer[0] == '{' && buffer[1] == ' ');
+
+    options.meta = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "envelope names the tool",   char_contains_1(buffer, "\"arbor\":"));
+    test_expect_true(test, "envelope carries version",  char_contains_1(buffer, "\"version\": \"" ARBOR_VERSION "\""));
+    test_expect_true(test, "envelope carries a stamp",  char_contains_1(buffer, "\"generated_at\": \"20"));
+    test_expect_true(test, "envelope lists the roots",  char_contains_1(buffer, "\"roots\": [ \"arbor_test_tree\" ]"));
+    test_expect_true(test, "tree hangs off the key",    char_contains_1(buffer, "\"tree\":"));
+
+    // csv: '#' preamble lines, equally opt-in (a strict reader would reject them).
+    options.format = ARBOR_FORMAT_CSV;
+    options.meta   = false;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "no csv preamble by default", char_contains_1(buffer, "#arbor"));
+    test_expect_true(test, "header row is still first",   buffer[0] == 'p');
+
+    options.meta = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "csv preamble carries version", char_contains_1(buffer, "#arbor version=" ARBOR_VERSION));
+    test_expect_true(test, "csv preamble carries root",    char_contains_1(buffer, "#arbor root=arbor_test_tree"));
+    test_expect_true(test, "preamble precedes the header",
+        char_find_1(buffer, 0, "#arbor") < char_find_1(buffer, 0, "path,name,type,depth"));
+
+    _remove_tree();
+
+    test_case_end(test);
+}
+
+static void _test_arbor_format_polish(Test *const test) {
+    test_case_begin(test, "mermaid classDef / --no-fence, html title / --collapsed");
+
+    _make_tree();
+
+    char buffer[8192]    = DEFAULT_INITIALIZATION;
+    ArborOptions options = DEFAULT_INITIALIZATION;
+
+    options.root   = "arbor_test_tree";
+    options.format = ARBOR_FORMAT_MERMAID;
+    options.color  = ARBOR_COLOR_NEVER;
+
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "fenced by default",       char_contains_1(buffer, "```mermaid"));
+    test_expect_true(test, "classDef is emitted",     char_contains_1(buffer, "classDef arborDirectory"));
+    test_expect_true(test, "directory carries class", char_contains_1(buffer, "class n0 arborDirectory;"));
+
+    options.no_fence = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "--no-fence drops the fence", char_contains_1(buffer, "```"));
+    test_expect_true(test, "graph itself survives",       char_contains_1(buffer, "graph TD"));
+
+    options.format = ARBOR_FORMAT_HTML;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "title names the root",    char_contains_1(buffer, "<title>arbor_test_tree</title>"));
+    test_expect_true(test, "heading names the root",  char_contains_1(buffer, "<h1>arbor_test_tree</h1>"));
+    test_expect_true(test, "expanded by default",     char_contains_1(buffer, "<details open>"));
+
+    options.collapsed = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_false(test, "--collapsed drops open",  char_contains_1(buffer, "<details open>"));
+    test_expect_true(test, "details element remains",  char_contains_1(buffer, "<details><summary>"));
+
+    _remove_tree();
+
+    test_case_end(test);
+}
+
+static void _test_arbor_multi_root(Test *const test) {
+    test_case_begin(test, "several roots render as one document");
+
+    dir_create_1("arbor_root_a");
+    dir_create_1("arbor_root_b");
+    _write_file("arbor_root_a/one.txt");
+    _write_file("arbor_root_b/two.txt");
+
+    char buffer[8192]           = DEFAULT_INITIALIZATION;
+    char const *const both[]    = { "arbor_root_a", "arbor_root_b", nullptr };
+    char const *const single[]  = { "arbor_root_a", nullptr };
+    ArborOptions options        = DEFAULT_INITIALIZATION;
+
+    options.roots  = both;
+    options.format = ARBOR_FORMAT_PATHS;
+    options.color  = ARBOR_COLOR_NEVER;
+
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "first root present",  char_contains_1(buffer, "arbor_root_a/one.txt"));
+    test_expect_true(test, "second root present", char_contains_1(buffer, "arbor_root_b/two.txt"));
+    test_expect_true(test, "roots keep their order",
+        char_find_1(buffer, 0, "arbor_root_a") < char_find_1(buffer, 0, "arbor_root_b"));
+
+    // THE json arity rule. One root keeps the bare object every existing consumer parses;
+    // two or more become an array. Both halves are asserted, because only the pair of them
+    // proves the shape is chosen by count rather than fixed either way.
+    options.format = ARBOR_FORMAT_JSON;
+    options.roots  = single;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "one root stays an object", buffer[0] == '{');
+
+    options.roots = both;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_true(test, "two roots become an array", buffer[0] == '[');
+    test_expect_true(test, "array closes",              char_contains_1(buffer, "\n]"));
+    test_expect_true(test, "both trees are inside",     char_contains_1(buffer, "one.txt") && char_contains_1(buffer, "two.txt"));
+
+    // The document wrapper is written ONCE, not per root - the failure this guards against
+    // is two <html> documents concatenated into one file.
+    options.format = ARBOR_FORMAT_HTML;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_u(test, "one doctype for two roots", 1, char_find_count_1(buffer, "<!DOCTYPE html>"));
+    test_expect_u(test, "one heading per root",      2, char_find_count_1(buffer, "<h1>"));
+
+    // Mermaid node ids must not restart per root, or the second tree would splice itself
+    // onto the first through colliding node names.
+    options.format = ARBOR_FORMAT_MERMAID;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_u(test, "one graph header",   1, char_find_count_1(buffer, "graph TD"));
+    test_expect_u(test, "n0 declared once",   1, char_find_count_1(buffer, "n0[\""));
+    test_expect_u(test, "no id collision",    1, char_find_count_1(buffer, "n2[\""));
+
+    // The summary is combined, not printed per root: 0 directories and 2 files across both.
+    options.format  = ARBOR_FORMAT_TREE;
+    options.summary = true;
+    _render_to_buffer(&options, buffer, sizeof(buffer));
+    test_expect_u(test, "one summary line", 1, char_find_count_1(buffer, "directories,"));
+    test_expect_true(test, "summary totals both roots", char_contains_1(buffer, "0 directories, 2 files"));
+
+    // An unreadable root costs that root, not the run.
+    char const *const mixed[] = { "arbor_root_a", "arbor_no_such_root", nullptr };
+
+    options.roots   = mixed;
+    options.format  = ARBOR_FORMAT_PATHS;
+    options.summary = false;
+
+    char const *const path = "arbor_partial.tmp";
+    FILE *const handle     = fopen(path, "w+b");
+
+    test_expect_true(test, "partial-render sink opened", handle != nullptr);
+
+    // Guarded rather than returned from: this case created fixture directories above, and an
+    // early return would strand them for the NEXT run to trip over. The cleanup below is the
+    // single exit, so the sink failing costs only the assertions that needed it.
+    if (handle != nullptr) {
+        options.out = handle;
+        test_expect_false(test, "a bad root fails the run", arbor_run(&options));
+
+        rewind(handle);
+
+        USize const read = fread(buffer, 1, sizeof(buffer) - 1, handle);
+
+        buffer[read] = '\0';
+
+        fclose(handle);
+        remove(path);
+
+        test_expect_true(test, "the good root still rendered", char_contains_1(buffer, "arbor_root_a/one.txt"));
+    }
+
+    remove("arbor_root_a/one.txt");
+    remove("arbor_root_b/two.txt");
+    dir_remove_1("arbor_root_a");
+    dir_remove_1("arbor_root_b");
 
     test_case_end(test);
 }
@@ -670,6 +1104,12 @@ int main(void) {
     _test_arbor_trailing_slash(&test);
     _test_arbor_from_file(&test);
     _test_arbor_print0(&test);
+    _test_arbor_filelimit(&test);
+    _test_arbor_min_size(&test);
+    _test_arbor_sort_none(&test);
+    _test_arbor_meta(&test);
+    _test_arbor_format_polish(&test);
+    _test_arbor_multi_root(&test);
     _test_arbor_cycle_guard(&test);
     test_suite_end(&test);
 

@@ -107,4 +107,20 @@ void arena_linear_free(ArenaLinear *const self, void *const buffer);
  */
 ArenaLinear* arena_linear_new(USize const capacity);
 
+/**
+ * @brief Allocate from the arena without ever aborting.
+ *
+ * The non-aborting twin of arena_linear_alloc: exhaustion, a zero byte_count and
+ * a null arena are all reported as nullptr instead of ending the process. Use
+ * this wherever the requested size comes from outside the program - a request
+ * body, a header, a file - so that input sized to drain the arena degrades into
+ * a rejected request rather than a dead process. arena_linear_alloc keeps the
+ * stricter contract for sizes the program itself chose.
+ *
+ * @param self       Arena to allocate from; nullptr yields nullptr.
+ * @param byte_count Bytes to allocate; 0 yields nullptr.
+ * @return Pointer to the block, or nullptr when it cannot be satisfied.
+ */
+void* arena_linear_try_alloc(ArenaLinear *const self, USize const byte_count);
+
 #endif // ARENA_LINEAR_H

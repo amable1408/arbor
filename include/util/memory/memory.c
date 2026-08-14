@@ -15,7 +15,11 @@ void* memory_alloc(USize const byte_count) {
 
     error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
 
-    void const *const buffer = (void const*) malloc(byte_count);
+    /* calloc, not malloc plus memory_set: the zeroing is unconditional now, and calloc lets
+     * the allocator hand back kernel pages that are already zero rather than faulting in and
+     * touching every page up front. For a large block that is the difference between paying
+     * for the whole allocation immediately and paying only for what is used. */
+    void const *const buffer = (void const*) calloc(byte_count, 1);
 
     error_check_null(LOG_METADATA, "buffer", (void*) buffer);
 
@@ -24,10 +28,6 @@ void* memory_alloc(USize const byte_count) {
 
         return nullptr;
     }
-
-#ifdef MEMORY_NON_GARBAGE_DATA
-    memory_set((void*) buffer, byte_count, 0);
-#endif // MEMORY_NON_GARBAGE_DATA
 
     trace_log_pop();
 
@@ -119,7 +119,7 @@ void memory_free(void const *const data) {
     trace_log_pop();
 }
 
-void* memory_realloc(void const *const data, USize const byte_count) {
+void* memory_realloc(void const *const data, USize const old_byte_count, USize const byte_count) {
     trace_log_push(LOG_METADATA);
 
     error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
@@ -138,6 +138,14 @@ void* memory_realloc(void const *const data, USize const byte_count) {
         trace_log_pop();
 
         return nullptr;
+    }
+
+    /* realloc keeps the old bytes and leaves everything past them undefined, which is the one
+     * hole in the framework's always-zeroed guarantee. Closing it here means the guarantee
+     * survives a resize, so a grown buffer reads the same as a fresh one. Only the delta is
+     * touched - rewriting the preserved bytes would defeat the point of reallocating. */
+    if (byte_count > old_byte_count) {
+        memory_set((void*) ((char*) buffer + old_byte_count), byte_count - old_byte_count, 0);
     }
 
     trace_log_pop();
@@ -165,17 +173,15 @@ void* memory_try_alloc(USize const byte_count) {
         return nullptr;
     }
 
-    void const *const buffer = (void const*) malloc(byte_count);
+    /* calloc for the same reason memory_alloc uses it: unconditional zeroing, paid lazily by
+     * the allocator rather than by touching every page here. */
+    void const *const buffer = (void const*) calloc(byte_count, 1);
 
     if (buffer == nullptr) {
         trace_log_pop();
 
         return nullptr;
     }
-
-#ifdef MEMORY_NON_GARBAGE_DATA
-    memory_set((void*) buffer, byte_count, 0);
-#endif // MEMORY_NON_GARBAGE_DATA
 
     trace_log_pop();
 

@@ -92,4 +92,17 @@ void arena_pool_free(ArenaPool *const self, void *const buffer);
  */
 ArenaPool* arena_pool_new(USize const block_size, USize const block_count);
 
+/**
+ * @brief Allocate blocks without ever aborting.
+ *
+ * The non-aborting twin of arena_pool_alloc: exhaustion, a zero block_count and
+ * a null arena all yield nullptr instead of ending the process. Use it whenever
+ * the requested count derives from outside input; see arena_linear_try_alloc.
+ *
+ * @param self        Arena to allocate from; nullptr yields nullptr.
+ * @param block_count Blocks to allocate; 0 yields nullptr.
+ * @return Pointer to the first block, or nullptr when it cannot be satisfied.
+ */
+void* arena_pool_try_alloc(ArenaPool *const self, USize const block_count);
+
 #endif // ARENA_POOL_H

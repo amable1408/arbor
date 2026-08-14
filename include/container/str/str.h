@@ -36,6 +36,38 @@
 // === Typedefs ===
 /**
  * @brief String buffer abstraction for dynamic and arena-backed strings.
+ *
+ * A Str is either an OWNER or a VIEW, and `owned` is what tells them apart.
+ * str_init_2/str_init_3 (and their arena twins) build a VIEW over memory the
+ * caller supplies - possibly a string literal or a stack buffer - and never
+ * release it. The copying and producing constructors (str_init_static,
+ * str_from_replace_*, str_from_trim, str_format, str_repeat, str_slice*,
+ * str_move_*) build an OWNER, and str_uninit releases only those.
+ *
+ * Ownership is tracked explicitly rather than inferred from `size` or from
+ * `data != nullptr`: neither can distinguish the two cases, so before this
+ * field existed str_uninit on a view handed a literal to free().
+ *
+ * The default is false, so a CONSTRUCTOR that forgets to set it yields a view,
+ * which leaks rather than double-frees. That guarantee does NOT extend to the
+ * mutating functions: str_add_* and str_remove replace the buffer and release
+ * the old one, so they must consult `owned` before releasing or they free the
+ * caller's memory. Any new function that releases self->data has to check it.
+ *
+ * A view must be over WRITABLE memory if it is passed to a mutator - str_lower,
+ * str_upper, str_reverse, str_fill, str_erase and str_replace_* all write
+ * through `data` in place, so a view over a string literal is a segfault there.
+ * str_init_3 takes `char *` rather than `char const *` for that reason.
+ *
+ * Str is a VALUE type carrying an ownership flag, so copying an owner duplicates
+ * the claim: `Str b = a;` leaves two Strs both believing they must release the
+ * same buffer, and uninit-ing both is a double free. Pass owners by pointer, or
+ * hand ownership over explicitly with str_move_3, which clears the source.
+ *
+ * `allocator` is part of the contract too, not just `owned`: a Str must be
+ * released through the SAME allocator its buffer was borrowed from. A function
+ * that produces a Str from an arena-backed one has to carry the arena across
+ * (str_alloc_init_3, not str_init_3), or str_uninit sends arena memory to free().
  */
 typedef struct {
 #ifdef ARENA_IMPLEMENTATION
@@ -43,6 +75,7 @@ typedef struct {
 #endif // ARENA_IMPLEMENTATION
     char *data;       /**< Pointer to string data */
     USize size;       /**< Size of the string (bytes) */
+    bool owned;       /**< True when this Str owns data and str_uninit must release it */
 } Str;
 
 // === Public API ===
@@ -147,6 +180,7 @@ Str str_alloc_from_replace_1(Str const *const self, char const *const find, char
  * @param replace_size Size of replace.
  * @param allocator Arena allocator to use.
  * @return Str by value.
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 Str str_alloc_from_replace_2(Str const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator);
 /**
@@ -396,6 +430,7 @@ bool str_contains_1(Str const *const self, char const *const data);
  * @param data Pointer to data to search for.
  * @param data_size Size of data.
  * @return true if data occurs in self, false otherwise.
+ * @note A data_size of 0 occurs inside every Str, the empty Str included: returns true.
  */
 bool str_contains_2(Str const *const self, char const *const data, USize const data_size);
 /**
@@ -449,6 +484,7 @@ bool str_ends_with_1(Str const *const self, char const *const data);
  * @param data Pointer to suffix.
  * @param data_size Size of suffix.
  * @return true if self ends with data, false otherwise.
+ * @note A data_size of 0 matches every Str, the empty Str included: returns true.
  */
 bool str_ends_with_2(Str const *const self, char const *const data, USize const data_size);
 /**
@@ -486,6 +522,8 @@ USize str_find_1(Str const *const self, USize const self_index, char const *cons
  * @param data Pointer to data to search for.
  * @param data_size Size of data to search for.
  * @return Index of first occurrence, or (USize)-1 if not found.
+ * @note A data_size of 0 is found at self_index (the search origin); a non-empty
+ *       data searched in an empty self returns (USize)-1.
  */
 USize str_find_2(Str const *const self, USize const self_index, char const *const data, USize const data_size);
 /**
@@ -509,6 +547,7 @@ USize str_find_any_1(Str const *const self, char const *const set);
  * @param set Pointer to set of characters to match.
  * @param set_size Number of characters in set.
  * @return Index of first matching character, or (USize)-1 if none match.
+ * @note A set_size of 0 holds no candidate character, so nothing matches: returns (USize)-1.
  */
 USize str_find_any_2(Str const *const self, char const *const set, USize const set_size);
 /**
@@ -524,6 +563,9 @@ USize str_find_count_1(Str const *const self, char const *const data);
  * @param data Pointer to data to count.
  * @param data_size Size of data to count.
  * @return Number of occurrences.
+ * @note A data_size of 0 counts as 0 occurrences, deliberately not one match per gap as in
+ *       Python: the replace family sizes its output buffer from this count, so a positive
+ *       answer would splice a replacement into every gap.
  */
 USize str_find_count_2(Str const *const self, char const *const data, USize const data_size);
 /**
@@ -539,6 +581,7 @@ bool str_find_exists_1(Str const *const self, char const *const data);
  * @param data Pointer to data to check for.
  * @param data_size Size of data.
  * @return true if data exists in self, false otherwise.
+ * @note A data_size of 0 exists inside every Str, the empty Str included: returns true.
  */
 bool str_find_exists_2(Str const *const self, char const *const data, USize const data_size);
 /**
@@ -563,6 +606,8 @@ USize str_find_reverse_1(Str const *const self, USize const self_index, char con
  * @param data Pointer to data to search for.
  * @param data_size Size of data to search for.
  * @return Index of last occurrence, or (USize)-1 if not found.
+ * @note Mirrors str_find_2: a data_size of 0 is found at self->size (the far end),
+ *       not at self_index.
  */
 USize str_find_reverse_2(Str const *const self, USize const self_index, char const *const data, USize const data_size);
 /**
@@ -671,6 +716,7 @@ Str str_from_replace_1(Str const *const self, char const *const find, char const
  * @param replace Replacement data.
  * @param replace_size Size of replace.
  * @return Str by value. Caller must free data with str_uninit() or str_delete().
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 Str str_from_replace_2(Str const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size);
 /**
@@ -713,6 +759,14 @@ void str_move_1(Str *const self, char **const data);
  * @param self Pointer to Str. Modified in place.
  * @param data Pointer to C-string pointer. Set to nullptr after move.
  * @param data_size Size of C-string.
+ * @note The buffer must come from the SAME allocator this object was built with - a
+ *       bare pointer carries no provenance, so the release at uninit goes through
+ *       self->allocator whatever the buffer's real origin was. Moving a heap buffer
+ *       into an arena-backed object (or the reverse) is a wrong-allocator release.
+       The object-taking str_move_3 / string_move_3 / string_move_4 forms do NOT
+ *       solve this: `allocator` also records where the STRUCT was borrowed from, so
+ *       they cannot adopt the source's without breaking *_delete. They refuse to
+ *       cross allocators instead - both objects must share one.
  */
 void str_move_2(Str *const self, char **const data, USize const data_size);
 /**
@@ -832,6 +886,8 @@ Str str_split_1(Str const *const self, char const *const delimiter);
  * @param delimiter Pointer to delimiter string.
  * @param delimiter_size Size of delimiter.
  * @return Str by value.
+ * @note An empty delimiter marks no split point, so the whole self is returned as
+ *       one token. Splitting an empty self yields one empty token.
  */
 Str str_split_2(Str const *const self, char const *const delimiter, USize const delimiter_size);
 /**
@@ -851,6 +907,9 @@ Str str_split_3(Str const *const self, Str const *const delimiter);
  * @param token_from Out: start index of the token.
  * @param token_size Out: byte length of the token.
  * @return true if a token was produced, false when iteration is complete.
+ * @note An empty delimiter marks no split point, so the whole remaining string is
+ *       returned as one final token. Splitting an empty self yields exactly one
+ *       empty token, then reports iteration complete.
  */
 bool str_split_next(Str const *const self, char const *const delimiter, USize const delimiter_size, USize *const index, USize *const token_from, USize *const token_size);
 /**
@@ -866,6 +925,7 @@ bool str_starts_with_1(Str const *const self, char const *const data);
  * @param data Pointer to prefix.
  * @param data_size Size of prefix.
  * @return true if self starts with data, false otherwise.
+ * @note A data_size of 0 matches every Str, the empty Str included: returns true.
  */
 bool str_starts_with_2(Str const *const self, char const *const data, USize const data_size);
 /**

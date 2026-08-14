@@ -87,15 +87,22 @@ typedef void (*FpArenaFree)(TpArena *const self, void *const buffer);
 typedef struct {
     FpArenaAlloc allocate;
     FpArenaFree  deallocate;
+    FpArenaAlloc try_allocate;
 } ArenaHooks;
 
 /**
  * @brief Arena object (strategy + handler + hooks).
+ *
+ * `allocate` treats exhaustion as a programmer error and ends the process;
+ * `try_allocate` reports it as nullptr. Reach for try_allocate (through
+ * allocator_try_borrow) whenever the requested size comes from outside the
+ * program, so that hostile input degrades into a rejection instead of a crash.
  */
 typedef struct {
     FpArenaAlloc allocate;
     FpArenaFree  deallocate;
     TpArena      *handler;
+    FpArenaAlloc try_allocate;
 } Arena;
 
 /*==============================================================================

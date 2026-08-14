@@ -251,7 +251,11 @@ bool al_str_empty(AL_Str const *const self) {
 
     trace_log_pop();
 
-    return self->capacity == 0;
+    /* Keyed on size, matching al_void/al_u64/al_bool/al_f64. It used to report
+     * capacity == 0, i.e. "has never allocated", so a list whose elements had all been
+     * removed still claimed to be non-empty. (al_char keeps the capacity reading on
+     * purpose - al_al_char calls it as a has-something-to-release guard.) */
+    return self->size == 0;
 }
 
 Str* al_str_front(AL_Str const *const self) {
@@ -426,13 +430,17 @@ void al_str_remove(AL_Str *const self, USize const index) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
+    /* Released BEFORE the shift. Shifting first overwrites the removed element (leaking
+     * its buffer) and leaves data[size - 1] a duplicate of the element now at
+     * size - 2, so uninit-ing the tail freed a buffer a live element still points at -
+     * a dangling reference and, once that element is released too, a double free. */
+    str_uninit(&self->data[index]);
+
     if (index < self->size - 1) {
-        for (USize i = index; i < self->size - 1; ++i) {
+        for (USize i = index; i < self->size - 1; i += 1) {
             self->data[i] = self->data[i + 1];
         }
     }
-
-    str_uninit(&self->data[self->size - 1]);
 
     self->data[self->size - 1] = str_init_1();
 

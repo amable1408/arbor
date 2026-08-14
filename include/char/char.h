@@ -364,6 +364,7 @@ char* char_alloc_join_2(char const *const *const parts, USize const count, char 
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @param allocator Arena allocator to use.
  * @return Pointer to the new string, or nullptr on failure.
+ * @note An empty find matches nothing, so the result is a verbatim copy of self.
  */
 char* char_alloc_new_replace_1(char const *const self, char const *const find, char const *const replace, Arena *const allocator);
 
@@ -377,6 +378,7 @@ char* char_alloc_new_replace_1(char const *const self, char const *const find, c
  * @param replace_size Number of bytes of replace.
  * @param allocator Arena allocator to use.
  * @return Pointer to the new string, or nullptr on failure.
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 char* char_alloc_new_replace_2(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator);
 
@@ -390,7 +392,8 @@ void char_alloc_move(char **const self, char **const data, Arena *const allocato
 
 /**
  * @brief Create a new string of given size using an arena allocator.
- * @param size Size of the string.
+ * @param size Size of the string. Must be non-zero; a zero size is a programming
+ *        error and aborts.
  * @param allocator Arena allocator to use.
  * @return Newly allocated string.
  */
@@ -882,6 +885,7 @@ bool char_compare_iequal_comptime_2(char const *const char_1, USize const char_1
  * @param self Pointer to the string. Must not be nullptr.
  * @param data Data to search for. Must not be nullptr.
  * @return true if data occurs in self, false otherwise.
+ * @note An empty data occurs inside every string, the empty string included: returns true.
  */
 bool char_contains_1(char const *const self, char const *const data);
 
@@ -892,6 +896,7 @@ bool char_contains_1(char const *const self, char const *const data);
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes of data.
  * @return true if data occurs in self, false otherwise.
+ * @note A data_size of 0 occurs inside every string, the empty string included: returns true.
  */
 bool char_contains_2(char const *const self, USize const self_size, char const *const data, USize const data_size);
 
@@ -913,16 +918,21 @@ void char_copy_2(char *const self, char const *const data, USize const data_size
 /**
  * @brief Copy data of given size into a string with a given self capacity.
  * @param self Destination string. Must not be nullptr. Modified in place.
- * @param self_capacity Capacity of the string buffer.
+ * @param self_capacity Capacity of the string buffer. Must be non-zero; a zero
+ *        capacity is a programming error (there is nowhere to write, not even
+ *        a terminator) and aborts.
  * @param data Source data. Must not be nullptr.
- * @param data_size Number of bytes to copy.
+ * @param data_size Number of bytes to copy. May be 0 (copies nothing, still writes
+ *        the terminator) — this is the asymmetry with self_capacity above: a
+ *        zero-length source is ordinary data, not a caller bug.
  */
 void char_copy_3(char *const self, USize const self_capacity, char const *const data, USize const data_size);
 
 /**
  * @brief Copy a null-terminated string into a fixed buffer, truncating to fit.
  * @param self Destination buffer. Must not be nullptr. Modified in place.
- * @param self_capacity Capacity of the destination buffer. Must be at least 1.
+ * @param self_capacity Capacity of the destination buffer. Must be at least 1; a
+ *        zero capacity is a programming error and aborts.
  * @param data Source string. A nullptr source yields an empty destination.
  * @note At most `self_capacity - 1` bytes are copied and the result is always
  *       null-terminated; over-long input is silently truncated rather than an
@@ -949,6 +959,7 @@ bool char_empty(char const *const self);
  * @param self Pointer to the string. Must not be nullptr.
  * @param suffix Suffix to test. Must not be nullptr.
  * @return true if self ends with suffix, false otherwise.
+ * @note An empty suffix matches every string, the empty string included: returns true.
  */
 bool char_ends_with_1(char const *const self, char const *const suffix);
 
@@ -959,6 +970,7 @@ bool char_ends_with_1(char const *const self, char const *const suffix);
  * @param suffix Suffix to test. Must not be nullptr.
  * @param suffix_size Number of bytes of suffix.
  * @return true if self ends with suffix, false otherwise.
+ * @note A suffix_size of 0 matches every string, the empty string included: returns true.
  */
 bool char_ends_with_2(char const *const self, USize const self_size, char const *const suffix, USize const suffix_size);
 
@@ -1014,6 +1026,8 @@ void char_fill(char *const self, USize const self_size, char const c);
  * @param self_index Index to start searching from.
  * @param data Data to search for. Must not be nullptr.
  * @return Index of the first occurrence, or CHAR_NPOS if not found.
+ * @note An empty data is found at self_index (the search origin); a non-empty data
+ *       searched in an empty self returns CHAR_NPOS.
  */
 USize char_find_1(char const *const self, USize const self_index, char const *const data);
 
@@ -1024,6 +1038,8 @@ USize char_find_1(char const *const self, USize const self_index, char const *co
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the first occurrence, or CHAR_NPOS if not found.
+ * @note A data_size of 0 is found at self_index (the search origin); a non-empty
+ *       data searched in an empty self returns CHAR_NPOS.
  */
 USize char_find_2(char const *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -1035,6 +1051,8 @@ USize char_find_2(char const *const self, USize const self_index, char const *co
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the first occurrence, or CHAR_NPOS if not found.
+ * @note A data_size of 0 is found at self_index (the search origin); a non-empty
+ *       data searched in an empty self (self_size 0) returns CHAR_NPOS.
  */
 USize char_find_3(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size);
 
@@ -1043,6 +1061,7 @@ USize char_find_3(char const *const self, USize const self_size, USize const sel
  * @param self Pointer to the string. Must not be nullptr.
  * @param set Set of characters to match. Must not be nullptr.
  * @return Index of the first matching character, or CHAR_NPOS if none match.
+ * @note An empty set holds no candidate character, so nothing matches: returns CHAR_NPOS.
  */
 USize char_find_first_1(char const *const self, char const *const set);
 
@@ -1053,6 +1072,7 @@ USize char_find_first_1(char const *const self, char const *const set);
  * @param set Set of characters to match. Must not be nullptr.
  * @param set_size Number of characters in set.
  * @return Index of the first matching character, or CHAR_NPOS if none match.
+ * @note A set_size of 0 holds no candidate character, so nothing matches: returns CHAR_NPOS.
  */
 USize char_find_first_2(char const *const self, USize const self_size, char const *const set, USize const set_size);
 
@@ -1061,6 +1081,9 @@ USize char_find_first_2(char const *const self, USize const self_size, char cons
  * @param self Pointer to the string. Must not be nullptr.
  * @param data Data to count occurrences of. Must not be nullptr.
  * @return Number of occurrences of data in self.
+ * @note An empty data counts as 0 occurrences, deliberately not one match per gap as in
+ *       Python: the replace family sizes its output buffer from this count, so a positive
+ *       answer would splice a replacement into every gap.
  */
 USize char_find_count_1(char const *const self, char const *const data);
 
@@ -1070,6 +1093,9 @@ USize char_find_count_1(char const *const self, char const *const data);
  * @param data Data to count occurrences of. Must not be nullptr.
  * @param data_size Number of bytes to count occurrences of.
  * @return Number of occurrences of data in self.
+ * @note A data_size of 0 counts as 0 occurrences, deliberately not one match per gap as in
+ *       Python: the replace family sizes its output buffer from this count, so a positive
+ *       answer would splice a replacement into every gap.
  */
 USize char_find_count_2(char const *const self, char const *const data, USize const data_size);
 
@@ -1080,6 +1106,9 @@ USize char_find_count_2(char const *const self, char const *const data, USize co
  * @param data Data to count occurrences of. Must not be nullptr.
  * @param data_size Number of bytes to count occurrences of.
  * @return Number of occurrences of data in self.
+ * @note A data_size of 0 counts as 0 occurrences, deliberately not one match per gap as in
+ *       Python: the replace family sizes its output buffer from this count, so a positive
+ *       answer would splice a replacement into every gap.
  */
 USize char_find_count_3(char const *const self, USize const self_size, char const *const data, USize const data_size);
 
@@ -1088,6 +1117,7 @@ USize char_find_count_3(char const *const self, USize const self_size, char cons
  * @param self Pointer to the string. Must not be nullptr.
  * @param data Data to check for existence. Must not be nullptr.
  * @return true if data exists in self, false otherwise.
+ * @note An empty data exists inside every string, the empty string included: returns true.
  */
 bool char_find_exists_1(char const *const self, char const *const data);
 
@@ -1097,6 +1127,7 @@ bool char_find_exists_1(char const *const self, char const *const data);
  * @param data Data to check for existence. Must not be nullptr.
  * @param data_size Number of bytes to check.
  * @return true if data exists in self, false otherwise.
+ * @note A data_size of 0 exists inside every string, the empty string included: returns true.
  */
 bool char_find_exists_2(char const *const self, char const *const data, USize const data_size);
 
@@ -1107,6 +1138,7 @@ bool char_find_exists_2(char const *const self, char const *const data, USize co
  * @param data Data to check for existence. Must not be nullptr.
  * @param data_size Number of bytes to check.
  * @return true if data exists in self, false otherwise.
+ * @note A data_size of 0 exists inside every string, the empty string included: returns true.
  */
 bool char_find_exists_3(char const *const self, USize const self_size, char const *const data, USize const data_size);
 
@@ -1116,6 +1148,8 @@ bool char_find_exists_3(char const *const self, USize const self_size, char cons
  * @param self_index Index to start searching from.
  * @param data Data to search for. Must not be nullptr.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
+ * @note Mirrors char_find_1: an empty data is found at self_size (the far end),
+ *       not at self_index.
  */
 USize char_find_reverse_1(char const *const self, USize const self_index, char const *const data);
 
@@ -1126,6 +1160,8 @@ USize char_find_reverse_1(char const *const self, USize const self_index, char c
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
+ * @note Mirrors char_find_2: a data_size of 0 is found at self_size (the far end),
+ *       not at self_index.
  */
 USize char_find_reverse_2(char const *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -1137,6 +1173,8 @@ USize char_find_reverse_2(char const *const self, USize const self_index, char c
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
+ * @note Mirrors char_find_3: a data_size of 0 is found at self_size (the far end),
+ *       not at self_index.
  */
 USize char_find_reverse_3(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size);
 
@@ -1376,7 +1414,8 @@ void char_move(char **const self, char **const data);
 
 /**
  * @brief Create a new string of given size (uninitialized).
- * @param size Number of bytes to allocate (including null terminator).
+ * @param size Number of bytes to allocate (including null terminator). Must be
+ *        non-zero; a zero size is a programming error and aborts.
  * @return Pointer to the new string, or nullptr on failure. Caller must free with char_delete().
  * @note Memory is uninitialized except for the null terminator. Use char_delete() to free.
  */
@@ -1433,6 +1472,7 @@ char* char_new_from_numbers_uint_2(USize const number, U8 const padding);
  * @param find Substring to replace. Must not be nullptr.
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @note An empty find matches nothing, so the result is a verbatim copy of self.
  */
 char* char_new_replace_1(char const *const self, char const *const find, char const *const replace);
 
@@ -1445,6 +1485,7 @@ char* char_new_replace_1(char const *const self, char const *const find, char co
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @param replace_size Number of bytes of replace.
  * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 char* char_new_replace_2(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size);
 
@@ -1543,6 +1584,7 @@ void char_replace_1(char *const self, USize const self_index, char const *const 
  * @param self_index Index of the character to replace.
  * @param data Source string to copy from. Must not be nullptr.
  * @param data_size Number of bytes to copy from data.
+ * @note A data_size of 0 writes no bytes but still writes the terminator at self_index.
  */
 void char_replace_2(char *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -1619,6 +1661,9 @@ char* char_split_3(char const *const self, USize const self_size, char const *co
  * @param token_from Out: start index of the token. Must not be nullptr.
  * @param token_size Out: byte length of the token. Must not be nullptr.
  * @return true if a token was produced, false when iteration is complete.
+ * @note An empty delimiter marks no split point, so the whole remaining string is
+ *       returned as one final token. Splitting an empty self yields exactly one
+ *       empty token, then reports iteration complete.
  */
 bool char_split_next(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size, USize *const index, USize *const token_from, USize *const token_size);
 
@@ -1627,6 +1672,7 @@ bool char_split_next(char const *const self, USize const self_size, char const *
  * @param self Pointer to the string. Must not be nullptr.
  * @param prefix Prefix to test. Must not be nullptr.
  * @return true if self starts with prefix, false otherwise.
+ * @note An empty prefix matches every string, the empty string included: returns true.
  */
 bool char_starts_with_1(char const *const self, char const *const prefix);
 
@@ -1637,6 +1683,7 @@ bool char_starts_with_1(char const *const self, char const *const prefix);
  * @param prefix Prefix to test. Must not be nullptr.
  * @param prefix_size Number of bytes of prefix.
  * @return true if self starts with prefix, false otherwise.
+ * @note A prefix_size of 0 matches every string, the empty string included: returns true.
  */
 bool char_starts_with_2(char const *const self, USize const self_size, char const *const prefix, USize const prefix_size);
 
@@ -1714,6 +1761,20 @@ USize char_to_numbers_uint_2(char const *const number, USize const number_size);
 char char_to_upper(char const c);
 
 /**
+ * @brief Parse a null-terminated string to a boolean, reporting failure.
+ *
+ * Case-insensitive: "1", "true", "yes", "on" parse true; "0", "false", "no",
+ * "off" parse false. This is the framework-wide boolean dialect shared by the
+ * env module and argparse.
+ *
+ * @param value String to parse. Must not be nullptr.
+ * @param out Destination written only on success. Must not be nullptr.
+ * @return true if the string is a recognized boolean word; false otherwise
+ *         (empty input or any other text, in which case out is left untouched).
+ */
+bool char_try_to_bool(char const *const value, bool *const out);
+
+/**
  * @brief Parse a null-terminated string to a floating-point number, reporting failure.
  * @param value String to parse. Must not be nullptr.
  * @param out Destination written only on success. Must not be nullptr.
@@ -1768,7 +1829,8 @@ char* char_wrap_1(char const *const self, USize const width);
  * @brief Word-wrap a string of given size to a column width (heap copy, char*).
  * @param self String to wrap. Must not be nullptr (may be empty when self_size is 0).
  * @param self_size Number of bytes to read from self.
- * @param width Maximum line width in bytes. Must be non-zero.
+ * @param width Maximum line width in bytes. Must be non-zero; a zero width is a
+ *        programming error and aborts.
  * @return Heap-allocated wrapped copy; free with char_delete.
  */
 char* char_wrap_2(char const *const self, USize const self_size, USize const width);

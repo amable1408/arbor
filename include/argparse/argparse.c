@@ -482,15 +482,13 @@ static ArgParseResult _argparse_convert(ArgParser *const self, Arg *const arg, c
             break;
         }
         case ARG_BOOL: {
-            if (char_equal_1(value, "true") || char_equal_1(value, "1") || char_equal_1(value, "yes")) {
-                arg->value.as_bool = true;
-            }
-            else if (char_equal_1(value, "false") || char_equal_1(value, "0") || char_equal_1(value, "no")) {
-                arg->value.as_bool = false;
-            }
-            else {
+            bool parsed = false;
+
+            if (!char_try_to_bool(value, &parsed)) {
                 return _argparse_error(self, ARGPARSE_ERROR_BAD_VALUE, "invalid boolean '%s' for '%s'", value, _argparse_display_name(arg));
             }
+
+            arg->value.as_bool = parsed;
 
             break;
         }
@@ -529,6 +527,18 @@ static ArgParseResult _argparse_append_value(ArgParser *const self, Arg *const a
                 char_copy_truncate(copy, size + CHAR_END_CHARACTER, value);
 
                 element = str_init_3(copy, size);
+
+                /* str_init_3 yields a non-owning VIEW, so without this the block leaks on
+                 * every collected value. The flag is conditional, NOT a plain `true`: this
+                 * block comes from _argparse_borrow, which is arena-backed when the parser has
+                 * an allocator - and _argparse_list_delete deliberately skips the list in that
+                 * case so the arena can reclaim it wholesale. Claiming ownership there would
+                 * hand a free() an arena pointer. */
+#ifdef ARENA_IMPLEMENTATION
+                element.owned = memory_empty(self->allocator);
+#else
+                element.owned = true;
+#endif // ARENA_IMPLEMENTATION
             }
 
             al_str_add_last((AL_Str*) arg->list, &element);
@@ -772,8 +782,8 @@ static ArgParser* _argparse_new(char const *const prog, char const *const descri
     self->allocator    = allocator;
     // A null allocator means heap-backed (argparse_new in an arena build), matching how
     // the parser's own allocations fall back through allocator_borrow(size, nullptr).
-    self->groups       = (allocator != nullptr) ? al_void_alloc_init_1(allocator) : al_void_init_1();
-    self->exclusives   = (allocator != nullptr) ? al_void_alloc_init_1(allocator) : al_void_init_1();
+    self->groups       = (!memory_empty(allocator)) ? al_void_alloc_init_1(allocator) : al_void_init_1();
+    self->exclusives   = (!memory_empty(allocator)) ? al_void_alloc_init_1(allocator) : al_void_init_1();
 #else
     self->groups       = al_void_init_1();
     self->exclusives   = al_void_init_1();

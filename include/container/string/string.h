@@ -27,6 +27,46 @@
 // === Type Definitions ===
 /**
  * @brief Mutable string object (dynamic or arena-backed).
+ *
+ * A String is either an OWNER or a VIEW, and `owned` is what tells them apart.
+ *
+ * VIEW - takes the caller's pointer and never releases it: string_init_3/_4,
+ * string_new_3/_4 and their arena twins. The memory may be an lws payload, a
+ * request's interior buffer, or a string literal.
+ *
+ * OWNER - allocates its own buffer, released by string_uninit: string_init_2,
+ * string_init_static, string_from_replace_*, string_from_trim, string_join_*,
+ * string_split_*, string_slice_range, string_from_numbers_*, string_move_2, and any
+ * growth through string_reserve or string_shrink.
+ *
+ * INHERITS - string_move_3/_4 carry the source's flag over, so moving a view yields
+ * a view, and they clear the source so only one String ever claims the buffer.
+ *
+ * NEITHER - string_format mutates in place and does NOT allocate or change `owned`.
+ * On a VIEW it writes straight through the borrowed pointer.
+ *
+ * PROMOTES - string_repeat and string_copy write in place while the result still fits,
+ * and become OWNERs the moment they grow through string_reserve. string_shrink goes the
+ * other way at size 0: it releases and demotes to the empty state.
+ *
+ * EMPTY - string_init_1 owns nothing and holds no buffer (`data == nullptr`,
+ * `owned == false`); string_uninit on it is a no-op.
+ *
+ * A VIEW's buffer must be WRITABLE and carry at least data_size + CHAR_END_CHARACTER
+ * bytes, because a view claims that capacity and the in-place writers use it. A view
+ * over a string literal is a segfault the first time anything writes through it - and
+ * a small append stays inside the claimed capacity, so it writes without growing first.
+ *
+ * Before this field existed, _string_uninit released whenever `data != nullptr`, so
+ * uninit-ing a String built over borrowed memory freed an interior pointer or a
+ * string literal. http_server worked around it with a separate `payload_borrowed`
+ * bool kept alongside the String; that workaround is what this field replaces.
+ *
+ * The default is false, so a path that forgets to set it yields a view - that leaks
+ * at worst, where the opposite default corrupts the heap. The guarantee covers
+ * CONSTRUCTORS only: any function that releases or reallocates `data` (string_reserve
+ * and everything that grows through it) must consult `owned` before releasing, or it
+ * frees the caller's memory.
  */
 typedef struct {
 #ifdef ARENA_IMPLEMENTATION
@@ -35,6 +75,7 @@ typedef struct {
     USize capacity;   /**< Allocated buffer size. */
     char *data;       /**< Pointer to string data. */
     USize size;       /**< Current string length. */
+    bool owned;       /**< True when this String owns data and string_uninit must release it. */
 } String;
 
 // === Public API ===
@@ -166,6 +207,7 @@ String string_alloc_from_replace_1(String const *const self, char const *const f
  * @param replace_size Size of replace.
  * @param allocator Arena allocator to use.
  * @return String by value.
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 String string_alloc_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator);
 
@@ -516,6 +558,7 @@ bool string_contains_1(String const *const self, char const *const data);
  * @param data Pointer to the data to search for.
  * @param data_size Size of the data.
  * @return true if data occurs in self, false otherwise.
+ * @note A data_size of 0 occurs inside every String, the empty String included: returns true.
  */
 bool string_contains_2(String const *const self, char const *const data, USize const data_size);
 
@@ -569,6 +612,7 @@ bool string_ends_with_1(String const *const self, char const *const data);
  * @param data Pointer to the suffix.
  * @param data_size Size of the suffix.
  * @return true if self ends with data, false otherwise.
+ * @note A data_size of 0 matches every String, the empty String included: returns true.
  */
 bool string_ends_with_2(String const *const self, char const *const data, USize const data_size);
 
@@ -619,6 +663,8 @@ USize string_find_1(String const *const self, USize const self_index, char const
  * @param data Pointer to the data to find.
  * @param data_size Size of the data to find.
  * @return Index of the first occurrence, or SIZE_MAX if not found.
+ * @note A data_size of 0 is found at self_index (the search origin); a non-empty
+ *       data searched in an empty self returns SIZE_MAX.
  */
 USize string_find_2(String const *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -654,6 +700,7 @@ USize string_find_any_1(String const *const self, char const *const set);
  * @param set Pointer to the set of characters to match.
  * @param set_size Number of characters in the set.
  * @return Index of the first matching character, or SIZE_MAX if none match.
+ * @note A set_size of 0 holds no candidate character, so nothing matches: returns SIZE_MAX.
  */
 USize string_find_any_2(String const *const self, char const *const set, USize const set_size);
 
@@ -671,6 +718,9 @@ USize string_find_count_1(String const *const self, char const *const data);
  * @param data Pointer to the data to count.
  * @param data_size Size of the data to count.
  * @return Number of occurrences.
+ * @note A data_size of 0 counts as 0 occurrences, deliberately not one match per gap as in
+ *       Python: the replace family sizes its output buffer from this count, so a positive
+ *       answer would splice a replacement into every gap.
  */
 USize string_find_count_2(String const *const self, char const *const data, USize const data_size);
 
@@ -688,6 +738,7 @@ bool string_find_exists_1(String const *const self, char const *const data);
  * @param data Pointer to the data to check for.
  * @param data_size Size of the data.
  * @return true if data exists in self, false otherwise.
+ * @note A data_size of 0 exists inside every String, the empty String included: returns true.
  */
 bool string_find_exists_2(String const *const self, char const *const data, USize const data_size);
 
@@ -723,6 +774,8 @@ USize string_find_reverse_1(String const *const self, USize const self_index, ch
  * @param data Pointer to the data to find.
  * @param data_size Size of the data to find.
  * @return Index of the last occurrence, or SIZE_MAX if not found.
+ * @note Mirrors string_find_2: a data_size of 0 is found at self->size (the far end),
+ *       not at self_index.
  */
 USize string_find_reverse_2(String const *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -807,7 +860,8 @@ String string_init_1(void);
 
 /**
  * @brief Initialize a String with a given capacity.
- * @param capacity Buffer capacity.
+ * @param capacity Buffer capacity. Must be non-zero; a zero capacity is a
+ *        programming error and aborts.
  * @return String by value.
  */
 String string_init_2(USize const capacity);
@@ -866,6 +920,7 @@ String string_from_replace_1(String const *const self, char const *const find, c
  * @param replace Replacement data.
  * @param replace_size Size of replace.
  * @return String by value. Caller must free with string_uninit() or string_delete().
+ * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 String string_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size);
 
@@ -913,6 +968,14 @@ void string_move_1(String *const self, char **const data);
  * @param self Pointer to the String object.
  * @param data Pointer to the source data pointer.
  * @param data_size Size of the data to move.
+ * @note The buffer must come from the SAME allocator this object was built with - a
+ *       bare pointer carries no provenance, so the release at uninit goes through
+ *       self->allocator whatever the buffer's real origin was. Moving a heap buffer
+ *       into an arena-backed object (or the reverse) is a wrong-allocator release.
+       The object-taking str_move_3 / string_move_3 / string_move_4 forms do NOT
+ *       solve this: `allocator` also records where the STRUCT was borrowed from, so
+ *       they cannot adopt the source's without breaking *_delete. They refuse to
+ *       cross allocators instead - both objects must share one.
  */
 void string_move_2(String *const self, char **const data, USize const data_size);
 
@@ -938,7 +1001,8 @@ String* string_new_1(void);
 
 /**
  * @brief Allocate a new String on the heap with a given capacity.
- * @param capacity Buffer capacity.
+ * @param capacity Buffer capacity. Must be non-zero; a zero capacity is a
+ *        programming error and aborts.
  * @return Pointer to new String. Caller must free with string_delete().
  */
 String* string_new_2(USize const capacity);
@@ -1020,12 +1084,13 @@ void string_replace_1(String *const self, char const *const data, USize const in
 void string_replace_2(String *const self, char const *const data, USize const data_size, USize const index);
 
 /**
- * @brief Replace another String in a String at a specified index.
+ * @brief Replace a Str in a String at a specified index.
  * @param self Pointer to the String object.
- * @param data Pointer to the String to replace with.
- * @param index Index at which to replace the String.
+ * @param data Pointer to the Str to replace with.
+ * @param index Index at which to replace the Str.
+ * @note An empty data replaces nothing, leaving self unchanged.
  */
-void string_replace_3(String *const self, String const *const data, USize const index);
+void string_replace_3(String *const self, Str const *const data, USize const index);
 
 /**
  * @brief Replace another String in a String at a specified index.
@@ -1038,7 +1103,8 @@ void string_replace_4(String *const self, String const *const data, USize const 
 /**
  * @brief Reserve space for a specified capacity in a String.
  * @param self Pointer to the String object.
- * @param capacity Desired buffer capacity.
+ * @param capacity Desired buffer capacity. Must be non-zero; a zero capacity is
+ *        a programming error and aborts.
  */
 void string_reserve(String *const self, USize const capacity);
 
@@ -1092,6 +1158,8 @@ String string_split_1(String const *const self, char const *const delimiter);
  * @param delimiter Pointer to the delimiter string.
  * @param delimiter_size Size of the delimiter.
  * @return Substring object.
+ * @note An empty delimiter marks no split point, so the whole self is returned as
+ *       one token. Splitting an empty self yields one empty token.
  */
 String string_split_2(String const *const self, char const *const delimiter, USize const delimiter_size);
 
@@ -1120,6 +1188,9 @@ String string_split_4(String const *const self, String const *const delimiter);
  * @param token_from Out: start index of the token.
  * @param token_size Out: byte length of the token.
  * @return true if a token was produced, false when iteration is complete.
+ * @note An empty delimiter marks no split point, so the whole remaining string is
+ *       returned as one final token. Splitting an empty self yields exactly one
+ *       empty token, then reports iteration complete.
  */
 bool string_split_next(String const *const self, char const *const delimiter, USize const delimiter_size, USize *const index, USize *const token_from, USize *const token_size);
 
@@ -1137,6 +1208,7 @@ bool string_starts_with_1(String const *const self, char const *const data);
  * @param data Pointer to the prefix.
  * @param data_size Size of the prefix.
  * @return true if self starts with data, false otherwise.
+ * @note A data_size of 0 matches every String, the empty String included: returns true.
  */
 bool string_starts_with_2(String const *const self, char const *const data, USize const data_size);
 
@@ -1203,6 +1275,6 @@ void string_upper(String *const self);
  * @param width Maximum line width in bytes. Must be non-zero.
  * @return A newly-initialized String holding the wrapped text; release with string_uninit.
  */
-String string_wrap_1(String const *const self, USize const width);
+String string_wrap(String const *const self, USize const width);
 
 #endif // CONTAINER_STRING_H

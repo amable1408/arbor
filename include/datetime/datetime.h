@@ -68,7 +68,7 @@ typedef struct {
  * @param allocator Arena pointer.
  * @return Arena-allocated C string.
  */
-char *const datetime_to_date_alloc_char_1(Datetime *const self, Arena *allocator);
+char* datetime_to_date_alloc_char_1(Datetime *const self, Arena *allocator);
 
 /**
  * @brief Format date as a Str (arena-allocated).
@@ -300,7 +300,7 @@ void datetime_print(Datetime *const self);
  */
 void datetime_print_full(Datetime *const self);
 
-char *const datetime_to_char(Datetime *const self);
+char* datetime_to_char(Datetime *const self);
 Str         datetime_to_str(Datetime *const self);
 String      datetime_to_string(Datetime *const self);
 
@@ -309,7 +309,7 @@ String      datetime_to_string(Datetime *const self);
  * @param self Pointer to Datetime.
  * @return Heap-allocated C string.
  */
-char *const datetime_to_date_char(Datetime *const self);
+char* datetime_to_date_char(Datetime *const self);
 
 /**
  * @brief Format date as a Str (heap-allocated).

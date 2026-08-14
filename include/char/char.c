@@ -224,8 +224,10 @@ static char* _char_new(char const *const data, USize const data_size)
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
+    /* An empty source yields a valid one-byte "" buffer rather than aborting: this is
+     * the data-carrying constructor, so "" is a value. char_new_1 keeps its guard -
+     * there the size is an allocation REQUEST, and asking for nothing is a caller bug. */
     USize const char_new_size = data_size + CHAR_END_CHARACTER;
 #ifdef ARENA_IMPLEMENTATION
     char *const char_new = (char*) allocator_borrow(char_new_size, allocator);
@@ -234,6 +236,12 @@ static char* _char_new(char const *const data, USize const data_size)
 #endif // ARENA_IMPLEMENTATION
 
     char_copy_3(char_new, char_new_size, data, data_size);
+
+    // Unconditional on purpose (see the style guide's terminator rule): this
+    // buffer can be arena-backed. Every CFW arena does zero on recycle, so this is
+     // belt-and-braces - but Arena is a Tp vtable a third party can plug into, and the
+     // always-zeroed guarantee is only owed by memory_alloc.
+    char_new[data_size] = '\0';
 
     trace_log_pop();
 
@@ -381,8 +389,24 @@ static char* _char_repeat(char *const data, USize const data_size, USize const c
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
-    error_check_non_value_uint(LOG_METADATA, "count", count);
+
+    /* Repeating nothing, or repeating anything zero times, yields "". Settled before
+     * the overflow check below, which divides by data_size and would fault on 0. */
+    if (data_size == 0 || count == 0) {
+#ifdef ARENA_IMPLEMENTATION
+        char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER, allocator);
+#else
+        char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+        error_check_null(LOG_METADATA, "empty", (void*) empty);
+
+        empty[0] = '\0';
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     error_check_out_of_bound_uint(LOG_METADATA, "count", count, "USIZE_MAX / data_size", USIZE_MAX / data_size, "data_size * count overflows USize", count > USIZE_MAX / data_size);
 
@@ -411,11 +435,13 @@ static char* _char_split(char const *const self, USize const self_size, char con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
-    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
 
-    USize const delimiter_index = char_find_3(self, self_size, 0, (char*) delimiter, delimiter_size);
+    /* An empty delimiter marks no split point, so the first token is the whole string.
+     * char_find_3 would answer 0 for it (the empty needle matches at the origin) and
+     * yield an empty token instead, so it is settled before the search. A leading
+     * delimiter legitimately produces an empty first token - that used to abort. */
+    USize const delimiter_index = delimiter_size == 0 ? CHAR_NPOS : char_find_3(self, self_size, 0, (char*) delimiter, delimiter_size);
     USize const char_split_size = delimiter_index == CHAR_NPOS ? self_size : delimiter_index;
 #ifdef ARENA_IMPLEMENTATION
     char *const char_token = _char_new(self, char_split_size, allocator);
@@ -437,15 +463,24 @@ static char* _char_new_replace(char const *const self, USize const self_size, ch
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_non_value_uint(LOG_METADATA, "find_size", find_size);
     error_check_null(LOG_METADATA, "replace", (void*) replace);
 
+    /* An empty find pattern marks no occurrence, so count comes back 0 and the
+     * result is a verbatim copy. The scan below must still exclude it explicitly:
+     * an empty pattern matches at every position without ever advancing read. */
     USize const count = char_find_count_3(self, self_size, find, find_size);
 
     error_check_out_of_bound_uint(LOG_METADATA, "count", count, "USIZE_MAX / replace_size", replace_size > 0 ? USIZE_MAX / replace_size : USIZE_MAX, "count * replace_size overflows USize", replace_size > 0 && count > USIZE_MAX / replace_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "count * find_size", count * find_size, "count * find_size > self_size", count * find_size > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "USIZE_MAX - (self_size - count * find_size)", USIZE_MAX - (self_size - count * find_size),
+        "count * replace_size", count * replace_size, "result_size overflows USize", count * replace_size > USIZE_MAX - (self_size - count * find_size));
 
+    /* The subtraction cannot wrap: char_find_count_3 counts the same greedy
+     * non-overlapping matches this loop writes, so count * find_size <= self_size is
+     * a theorem rather than an assertion - the check above only records it, and holds
+     * even in a build that compiles error_check_* away. The second check covers the
+     * addition, which no such argument protects. */
     USize const result_size = (self_size - count * find_size) + count * replace_size;
 
 #ifdef ARENA_IMPLEMENTATION
@@ -458,7 +493,7 @@ static char* _char_new_replace(char const *const self, USize const self_size, ch
     USize write = 0;
 
     while (read < self_size) {
-        bool matched = find_size <= self_size - read;
+        bool matched = find_size > 0 && find_size <= self_size - read;
 
         if (matched) {
             for (USize j = 0; j < find_size; ++j) {
@@ -502,8 +537,25 @@ static char* _char_join(char const *const *const parts, USize const count, char 
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "parts", (void*) parts);
-    error_check_non_value_uint(LOG_METADATA, "count", count);
     error_check_null(LOG_METADATA, "separator", (void*) separator);
+
+    /* Joining no parts yields "". Settled before the arithmetic below, whose
+     * count - 1 would wrap to the maximum USize. */
+    if (count == 0) {
+#ifdef ARENA_IMPLEMENTATION
+        char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER, allocator);
+#else
+        char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+        error_check_null(LOG_METADATA, "empty", (void*) empty);
+
+        empty[0] = '\0';
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     error_check_out_of_bound_uint(LOG_METADATA, "count - 1", count - 1, "USIZE_MAX / separator_size", separator_size > 0 ? USIZE_MAX / separator_size : USIZE_MAX, "(count - 1) * separator_size overflows USize", separator_size > 0 && count - 1 > USIZE_MAX / separator_size);
 
@@ -1270,7 +1322,15 @@ void char_clear_2(char *const self, USize const self_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
+
+    /* Clearing an empty buffer is a no-op. The early return is required, not cosmetic:
+     * memory_set rejects a zero dst_size of its own, so merely dropping the guard here
+     * would relocate the abort one frame down rather than remove it. */
+    if (self_size == 0) {
+        trace_log_pop();
+
+        return;
+    }
 
     memory_set(self, self_size, '\0');
 
@@ -1291,14 +1351,18 @@ bool char_compare_equal_2(char const *const char_1, USize const char_1_size, cha
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "char_1", (void*) char_1);
-    error_check_non_value_uint(LOG_METADATA, "char_1_size", char_1_size);
     error_check_null(LOG_METADATA, "char_2", (void*) char_2);
-    error_check_non_value_uint(LOG_METADATA, "char_2_size", char_2_size);
 
+    /* A zero size is DATA, not a programming error: "" arrives routinely from an
+     * empty DB cell, a blank JSON field, a missing header or an unset env var.
+     * The loop below already gives the right answer for it (two empties compare
+     * equal, empty vs non-empty differ in size and so are unequal), so the size
+     * guards that used to abort here only ever turned valid input into a crash.
+     * A null pointer remains a caller bug and still aborts. */
     bool equal = true;
 
     if (char_1_size == char_2_size) {
-        for (USize i = 0; i < char_1_size; ++i) {
+        for (USize i = 0; i < char_1_size; i += 1) {
             if (char_1[i] != char_2[i]) {
                 equal = false;
 
@@ -1364,14 +1428,13 @@ bool char_compare_iequal_2(char const *const char_1, USize const char_1_size, ch
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "char_1", (void*) char_1);
-    error_check_non_value_uint(LOG_METADATA, "char_1_size", char_1_size);
     error_check_null(LOG_METADATA, "char_2", (void*) char_2);
-    error_check_non_value_uint(LOG_METADATA, "char_2_size", char_2_size);
 
+    /* Empty is data, not a bug - see char_compare_equal_2 for the reasoning. */
     bool equal = true;
 
     if (char_1_size == char_2_size) {
-        for (USize i = 0; i < char_1_size; ++i) {
+        for (USize i = 0; i < char_1_size; i += 1) {
             if (char_to_lower(char_1[i]) != char_to_lower(char_2[i])) {
                 equal = false;
 
@@ -1456,11 +1519,14 @@ void char_copy_2(char *const self, char const *const data, USize const data_size
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
-    //for (USize i = 0; i < data_size; ++i) {
-    //    self[i] = data[i];
-    //}
+    /* Copying nothing is a no-op. Unlike char_copy_3 there is no capacity here, so
+     * nothing can be terminated either - this writes exactly data_size bytes. */
+    if (data_size == 0) {
+        trace_log_pop();
+
+        return;
+    }
 
     memory_copy_1((void*) self, (void*) data, data_size);
 
@@ -1473,8 +1539,20 @@ void char_copy_3(char *const self, USize const self_capacity, char const *const 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
     error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "self_capacity", self_capacity, "data_size >= self_capacity", data_size >= self_capacity);
+
+    /* Copying nothing is a no-op. Note the asymmetry with self_capacity above,
+     * which is still fatal: a zero-capacity DESTINATION is a caller bug (there
+     * is nowhere to write, not even a terminator), whereas a zero-length SOURCE
+     * is ordinary data. memory_copy_2 aborts on a size-0 source, so return
+     * before it rather than relaxing that lower-level primitive. */
+    if (data_size == 0) {
+        self[0] = '\0';
+
+        trace_log_pop();
+
+        return;
+    }
 
     memory_copy_2((void*) self, self_capacity, (void*) data, data_size);
 
@@ -1619,6 +1697,14 @@ void char_fill(char *const self, USize const self_size, char const c) {
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    /* Filling an empty buffer is a no-op. Same reason as char_clear_2: memory_set
+     * rejects a zero dst_size, so the guard has to live here. */
+    if (self_size == 0) {
+        trace_log_pop();
+
+        return;
+    }
+
     memory_set(self, self_size, c);
 
     trace_log_pop();
@@ -1648,9 +1734,18 @@ USize char_find_3(char const *const self, USize const self_size, USize const sel
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* An empty needle matches at the search origin: the empty string is a
+     * prefix of every position, including one past the last character. Settled
+     * up front because the scan below reads data[0] before consulting data_size. */
+    if (data_size == 0) {
+        USize const origin = self_index <= self_size ? self_index : CHAR_NPOS;
+
+        trace_log_pop();
+
+        return origin;
+    }
 
     USize index = CHAR_NPOS;
     USize data_index = 0;
@@ -1711,10 +1806,11 @@ USize char_find_first_2(char const *const self, USize const self_size, char cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "set", (void*) set);
-    error_check_non_value_uint(LOG_METADATA, "set_size", set_size);
 
+    /* An empty set holds no candidate character, so nothing can match it, and
+     * an empty self offers no position to match at. Both loops below already
+     * settle those cases by never running. */
     USize index = CHAR_NPOS;
 
     for (USize i = 0; i < self_size; ++i) {
@@ -1760,48 +1856,44 @@ USize char_find_count_3(char const *const self, USize const self_size, char cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
-    USize data_index = 0;
-    bool match = false;
+    /* An empty needle counts as zero occurrences, not as one match between every
+     * character. The replace family sizes its output buffer from this count, so a
+     * positive answer here would make it splice a replacement into every gap. */
+    if (data_size == 0) {
+        trace_log_pop();
+
+        return 0;
+    }
+
+    /* Greedy and non-overlapping, deliberately identical to the write loop in
+     * _char_new_replace: that helper sizes its output buffer from this count, so
+     * any disagreement between the two is a heap overflow. Counting overlapping
+     * matches here would make count * data_size exceed self_size. */
     USize count = 0;
 
-    for (USize i = 0; i < self_size; ++i) {
-        if (self[i] == data[data_index]) {
-            for (USize j = 0; j < data_size; ++j) {
-                if (i + j < self_size) {
-                    if (self[i + j] == data[data_index]) {
-                        if (!match) {
-                            match = true;
-                        }
+    if (data_size <= self_size) {
+        USize i = 0;
 
-                        data_index += 1;
-                    }
-                    else {
-                        data_index = 0;
+        while (i <= self_size - data_size) {
+            bool matched = true;
 
-                        match = false;
-
-                        break;
-                    }
-                }
-                else {
-                    match = false;
+            for (USize j = 0; j < data_size; j += 1) {
+                if (self[i + j] != data[j]) {
+                    matched = false;
 
                     break;
                 }
             }
 
-            if (match) {
+            if (matched) {
                 count += 1;
-
-                match = false;
+                i += data_size;
             }
-        }
-        else {
-            data_index = 0;
+            else {
+                i += 1;
+            }
         }
     }
 
@@ -1834,53 +1926,41 @@ bool char_find_exists_3(char const *const self, USize const self_size, char cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
-    USize data_index = 0;
-    bool match = false;
+    /* An empty needle exists inside every string, the empty string included. */
+    if (data_size == 0) {
+        trace_log_pop();
 
-    for (USize i = 0; i < self_size; ++i) {
-        if (self[i] == data[data_index]) {
-            for (USize j = 0; j < data_size; ++j) {
-                if (i + j < self_size) {
-                    if (self[i + j] == data[data_index]) {
-                        if (!match) {
-                            match = true;
-                        }
+        return true;
+    }
 
-                        data_index += 1;
-                    }
-                    else {
-                        data_index = 0;
+    /* Bounded by data_size on every read: the previous walk carried its needle
+     * cursor across outer iterations and could index past data[data_size - 1] on
+     * a buffer that is not NUL-terminated. */
+    if (data_size <= self_size) {
+        for (USize i = 0; i <= self_size - data_size; i += 1) {
+            bool matched = true;
 
-                        match = false;
-
-                        break;
-                    }
-                }
-                else {
-                    match = false;
+            for (USize j = 0; j < data_size; j += 1) {
+                if (self[i + j] != data[j]) {
+                    matched = false;
 
                     break;
                 }
             }
 
-            if (match) {
+            if (matched) {
                 trace_log_pop();
 
                 return true;
             }
         }
-        else {
-            data_index = 0;
-        }
     }
 
     trace_log_pop();
 
-    return match;
+    return false;
 }
 
 USize char_find_reverse_1(char const *const self, USize const self_index, char const *const data) {
@@ -1907,9 +1987,24 @@ USize char_find_reverse_3(char const *const self, USize const self_size, USize c
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
+
+    /* Mirror of char_find_3: searching backwards, an empty needle matches at the
+     * far end rather than at the origin. Both empty cases are settled here because
+     * the two _last values below underflow to the maximum USize when a size is 0. */
+    if (data_size == 0) {
+        USize const origin = self_index <= self_size ? self_size : CHAR_NPOS;
+
+        trace_log_pop();
+
+        return origin;
+    }
+
+    if (self_size == 0) {
+        trace_log_pop();
+
+        return CHAR_NPOS;
+    }
 
     USize const data_last = data_size - 1;
     USize const self_last = self_size - 1;
@@ -1972,10 +2067,24 @@ char* char_find_slice_2(char const *const self, USize const self_size, USize con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index >= self_size", self_index >= self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index > self_size", self_index > self_size);
 
-    char const *const buffer = strchr(&self[self_index], c);
+    /* An empty self has no character to find, but its start is still a legal address
+     * to scan from, so the search simply comes back empty-handed. Bounded by
+     * self_size rather than by a terminator: self_size is documented as the buffer
+     * extent, so an exact-length buffer that is not NUL-terminated is a legal input
+     * and strchr would read past the end of it. */
+
+    /* Repeats the bound as real control flow: error_check_* compiles away without
+     * ERROR_CHECK_ENABLED, and self_size - self_index would then wrap and hand memchr
+     * a length of ~2^64. An out-of-range origin finds nothing rather than running off. */
+    if (self_index >= self_size) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
+    char const *const buffer = (char const*) memchr(&self[self_index], c, self_size - self_index);
 
     trace_log_pop();
 
@@ -2006,13 +2115,16 @@ char* char_find_slice_5(char const *const self, USize const self_size, USize con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index >= self_size", self_index >= self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index > self_size", self_index > self_size);
     error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "data_size", data_size, "data_size > self_size - self_index", data_size > self_size - self_index);
 
-    char const *const buffer = strstr(&self[self_index], data);
+    /* self_index may sit one past the last character: that is where an empty needle
+     * matches. Routed through char_find_3 rather than strstr because both sizes are
+     * explicit here, so neither buffer is required to be NUL-terminated - strstr
+     * would read past the end of an exact-length self or data. */
+    USize const found = char_find_3(self, self_size, self_index, data, data_size);
+    char const *const buffer = found == CHAR_NPOS ? nullptr : &self[found];
 
     trace_log_pop();
 
@@ -2239,16 +2351,19 @@ bool char_glob_match_2(char const *const pattern, USize const pattern_size, char
         if (pattern_index < pattern_size && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])) {
             pattern_index += 1;
             text_index += 1;
-        } else if (pattern_index < pattern_size && pattern[pattern_index] == '*') {
+        }
+        else if (pattern_index < pattern_size && pattern[pattern_index] == '*') {
             has_star = true;
             star_index = pattern_index;
             match_index = text_index;
             pattern_index += 1;
-        } else if (has_star) {
+        }
+        else if (has_star) {
             pattern_index = star_index + 1;
             match_index += 1;
             text_index = match_index;
-        } else {
+        }
+        else {
             trace_log_pop();
 
             return false;
@@ -2605,8 +2720,9 @@ void char_replace_2(char *const self, USize const self_index, char const *const 
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
+    /* Writing no bytes still terminates at self_index, which is what the splice
+     * callers above rely on when the tail they hand over is empty. */
     for (USize i = 0; i < data_size; ++i) {
         self[self_index + i] = data[i];
     }
@@ -2699,9 +2815,7 @@ bool char_split_next(char const *const self, USize const self_size, char const *
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_non_value_uint(LOG_METADATA, "self_size", self_size);
     error_check_null(LOG_METADATA, "delimiter", (void*) delimiter);
-    error_check_non_value_uint(LOG_METADATA, "delimiter_size", delimiter_size);
     error_check_null(LOG_METADATA, "index", (void*) index);
     error_check_null(LOG_METADATA, "token_from", (void*) token_from);
     error_check_null(LOG_METADATA, "token_size", (void*) token_size);
@@ -2710,6 +2824,31 @@ bool char_split_next(char const *const self, USize const self_size, char const *
         trace_log_pop();
 
         return false;
+    }
+
+    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "*index", *index, "*index > self_size", *index > self_size);
+
+    /* index is caller-owned, so a resumed or hand-built cursor can land past the end,
+     * and both self_size - *index sites below would wrap to a token size of ~2^64.
+     * Repeated as real control flow: error_check_* compiles away without
+     * ERROR_CHECK_ENABLED, exactly as in char_find_slice_2. */
+    if (*index > self_size) {
+        trace_log_pop();
+
+        return false;
+    }
+
+    /* An empty delimiter marks no split point, so the remainder is one final token.
+     * Handled here rather than through char_find_3, whose empty-needle answer is the
+     * search origin itself: that would leave index unmoved and never terminate. */
+    if (delimiter_size == 0) {
+        *token_from = *index;
+        *token_size = self_size - *index;
+        *index = CHAR_NPOS;
+
+        trace_log_pop();
+
+        return true;
     }
 
     USize const found = char_find_3(self, self_size, *index, delimiter, delimiter_size);
@@ -2865,8 +3004,10 @@ ISize char_to_numbers_int_2(char const *const number, USize const number_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "number", (void*) number);
-    error_check_non_value_uint(LOG_METADATA, "number_size", number_size);
 
+    /* Parsing nothing yields 0 - the loop below already produces 0 for an empty input,
+     * so the old guard only turned a value into a crash. Note that 0 is indistinguishable
+     * from a parsed "0"; use char_try_to_number_i when the caller must tell them apart. */
     bool negation_found = false;
     ISize numbers = 0;
 
@@ -2907,8 +3048,9 @@ USize char_to_numbers_uint_2(char const *const number, USize const number_size) 
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "number", (void*) number);
-    error_check_non_value_uint(LOG_METADATA, "number_size", number_size);
 
+    /* Parsing nothing yields 0 - see char_to_numbers_int_2. Use char_try_to_number_u
+     * when an empty input must be distinguished from a parsed "0". */
     USize numbers = 0;
 
     for (USize i = 0; i < number_size; ++i) {
@@ -2932,6 +3074,32 @@ char char_to_upper(char const c) {
     }
 
     return c;
+}
+
+bool char_try_to_bool(char const *const value, bool *const out) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "value", (void*) value);
+    error_check_null(LOG_METADATA, "out", (void*) out);
+
+    bool success = false;
+
+    if (value[0] != '\0') {
+        if (char_compare_iequal_1(value, "1") || char_compare_iequal_1(value, "true") || char_compare_iequal_1(value, "yes") || char_compare_iequal_1(value, "on")) {
+            *out = true;
+
+            success = true;
+        }
+        else if (char_compare_iequal_1(value, "0") || char_compare_iequal_1(value, "false") || char_compare_iequal_1(value, "no") || char_compare_iequal_1(value, "off")) {
+            *out = false;
+
+            success = true;
+        }
+    }
+
+    trace_log_pop();
+
+    return success;
 }
 
 bool char_try_to_number_f(char const *const value, FSize *const out) {
@@ -3075,7 +3243,8 @@ char* char_wrap_2(char const *const self, USize const self_size, USize const wid
 
             out_length += 1;
             line_length = 0;
-        } else if (line_length > 0) {
+        }
+        else if (line_length > 0) {
             out[out_length] = ' ';
 
             out_length += 1;

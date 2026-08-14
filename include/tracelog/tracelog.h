@@ -3,8 +3,9 @@
  *
  * Features:
  *   - Simple, portable function call tracing for debugging and error reporting
- *   - Self-contained: frames are formatted directly into a fixed thread-local stack;
- *     tracing does not borrow or mutate the log module's buffer or level
+ *   - Self-contained: frames are RECORDED into a fixed thread-local stack and the
+ *     text is built only by trace_log_print; tracing does not borrow or mutate the
+ *     log module's buffer or level
  *   - Push, pop, print, query depth, and clear the current call stack
  *   - Printing honours the log module's configured output stream
  *
@@ -19,8 +20,10 @@
  * Error Handling:
  *   - All entry points are no-ops unless TRACELOG_ENABLED is defined at build time.
  *   - trace_log_pop ignores an empty stack instead of underflowing.
- *   - Pushes beyond the fixed depth are dropped and the last frame is replaced with a
- *     "TRACE TRUNCATED" marker so truncation is visible.
+ *   - Pushes beyond the fixed depth are dropped but COUNTED, so their matching pops
+ *     discard the drop rather than consuming a recorded frame, and trace_log_print
+ *     reports how many frames are missing as a trailing "TRACE TRUNCATED" line. The
+ *     recorded frames are kept: the deepest one is nearest whatever went wrong.
  *
  * Thread Safety:
  *   - Under LOG_THREAD_IMPLEMENTATION each thread owns its trace stack via thread_local
@@ -29,11 +32,17 @@
  *     then single-thread-only.
  *
  * Memory Management:
- *   - The trace stack is a fixed-size buffer. Nothing is allocated or freed.
+ *   - The trace stack is a fixed-size array of frames, each holding two pointers and
+ *     a line number. Nothing is allocated or freed, and nothing is copied: the only
+ *     values ever pushed are __FILE__ and __func__, string literals that outlive any
+ *     frame referring to them.
  *
  * Performance Characteristics:
- *   - Push, pop, depth are O(1); print and clear are O(depth). Zero overhead when
- *     TRACELOG_ENABLED is undefined.
+ *   - Push is a bounds check and three stores; pop and clear are stores; depth is a
+ *     read. Formatting happens once, in print, which is O(depth) - the text is only
+ *     ever read when something has already gone wrong, so building it on every call
+ *     charges the whole program for a diagnostic almost no call will ever need.
+ *   - Zero overhead when TRACELOG_ENABLED is undefined.
  *
  * Dependencies:
  *   - <stdio.h>, <log/log.h>
@@ -74,8 +83,12 @@ void trace_log_pop(void);
 void trace_log_print(void);
 
 /**
- * @brief Get the current number of entries on the trace log stack.
- * @return The stack depth (0 when empty or when TRACELOG_ENABLED is undefined).
+ * @brief Get the current number of RECORDED entries on the trace log stack.
+ *
+ * Counts what is stored, not how deep the real call stack went: frames dropped
+ * past the fixed capacity are excluded, so this never exceeds that capacity.
+ *
+ * @return The recorded depth (0 when empty or when TRACELOG_ENABLED is undefined).
  */
 USize trace_log_depth(void);
 

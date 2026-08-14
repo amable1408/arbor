@@ -81,16 +81,22 @@ static ISize _datetime_days_from_civil(I32 const year, I32 const month, I32 cons
 }
 
 #ifdef ARENA_IMPLEMENTATION
-char *const datetime_to_date_alloc_char_1(Datetime *const self, Arena *allocator) {
+char* datetime_to_date_alloc_char_1(Datetime *const self, Arena *allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    char *const buffer          = char_new_1(DATETIME_TO_DATE_SIZE);
+    /* Both of these were the NON-arena constructors inside an _alloc_ function that takes an
+     * allocator, which broke ownership twice over: `buffer` is handed to str_alloc_init_3 by
+     * datetime_to_date_alloc_str_1, which wraps it as a non-owning view on the assumption the
+     * arena reclaims it - so a heap buffer leaked; and `year` was released below through
+     * char_alloc_delete, i.e. a heap pointer freed by the arena's deleter. Each now allocates
+     * from the same allocator it is released with. */
+    char *const buffer          = char_alloc_new_1(DATETIME_TO_DATE_SIZE, allocator);
     U8          Buffer_index    = 0;
 
-    char const* year   = char_new_from_numbers_int_1(self->year);
+    char const* year   = char_alloc_from_numbers_int_1(self->year, allocator);
     char const* month  = self->month    <  9 ? char_alloc_from_numbers_int_2(self->month + 1, 1, allocator)  : char_alloc_from_numbers_int_1(self->month + 1, allocator);
     char const* date   = self->date     < 10 ? char_alloc_from_numbers_int_2(self->date, 1, allocator)       : char_alloc_from_numbers_int_1(self->date, allocator);
 
@@ -708,7 +714,7 @@ USize datetime_format(Datetime const *const self, char const *const format, char
     return written;
 }
 
-char *const datetime_to_char(Datetime *const self) {
+char* datetime_to_char(Datetime *const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
@@ -836,7 +842,7 @@ String datetime_to_string(Datetime *const self) {
     return buffer;
 }
 
-char *const datetime_to_date_char(Datetime *const self) {
+char* datetime_to_date_char(Datetime *const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
@@ -874,7 +880,14 @@ char *const datetime_to_date_char(Datetime *const self) {
 Str datetime_to_date_str(Datetime *const self) {
     trace_log_push(LOG_METADATA);
 
-    Str str = str_init_3(datetime_to_date_char(self), DATETIME_TO_DATE_SIZE);
+    /* datetime_to_date_char hands back a fresh heap buffer, and str_init_3 would wrap it as a
+     * non-owning VIEW - so str_uninit would skip it and the buffer would leak on every call.
+     * Copy into an owned Str and release the original. */
+    char *const buffer = datetime_to_date_char(self);
+
+    Str const str = str_init_static(buffer, DATETIME_TO_DATE_SIZE);
+
+    char_delete(buffer);
 
     trace_log_pop();
 

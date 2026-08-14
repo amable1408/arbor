@@ -486,6 +486,16 @@ bool console_init(void);
  */
 void console_uninit(void);
 
+/**
+ * @brief Restore every console setting this module changes, once, in the right order.
+ *
+ * Leaves raw mode, mouse reporting, bracketed paste and the alternate screen, shows the cursor,
+ * and restores the original mode and code pages. Safe to call more than once (later calls do
+ * nothing) and safe to register with atexit, so a terminal is never left unusable when a program
+ * aborts partway through a frame.
+ */
+void console_restore_all(void);
+
 // --- Terminal control (full-screen TUI backend surface) ---
 /**
  * @brief Switch to the alternate screen buffer (preserving the primary screen).
@@ -501,7 +511,9 @@ void console_alt_screen_leave(void);
  * @brief Enter raw input mode: no line buffering, echo, or signal cooking; VT input on.
  *
  * Re-entrant-safe: a second call while already in raw mode is a no-op, so the original
- * terminal state is captured only once.
+ * terminal state is captured only once. On Windows it also turns off QuickEdit selection and
+ * turns on mouse input, so mouse reporting works in the classic console as well as in terminals
+ * that track the mouse themselves.
  *
  * @return true on success; false when the terminal state cannot be read or set.
  */

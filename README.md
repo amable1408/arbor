@@ -25,18 +25,27 @@ src
 ## Features
 
 - **8 output formats** — `-f tree|markdown|json|yaml|mermaid|html|csv|paths`.
+- **Several roots at once** — `arbor src tests docs` renders each as its own tree inside *one*
+  document: the format's header and footer are written once and the `tree` summary is a single
+  combined total. `json` is the only format whose shape depends on the count — one root emits
+  the bare object it always has, two or more emit an array of those objects, so existing
+  single-root consumers are unaffected.
 - **Filtering** — dotfiles (`-a`), glob exclude/include (`-e`/`-i`, repeatable, path-aware when
   the glob contains `/`; `-i` keeps only *files* — pair with `-p/--prune` to drop the
-  directories it empties), depth limit (`-L`, `0` = unlimited), directories-only (`-d`), and
-  `-p/--prune` to drop empty directories.
+  directories it empties), depth limit (`-L`, `0` = unlimited), directories-only (`-d`),
+  `-p/--prune` to drop empty directories, `--filelimit N` to stop descending directories that
+  would show more than `N` entries (marked `(...)`), and `--min-size SIZE` to drop small files
+  (`K`/`M`/`G` are powers of 1024).
 - **Detail columns** — size (`-s`, human or `--bytes`), mtime (`-t`), child counts (`-c`),
   classify (`-F`, `/` for dirs and `@` for links), and `--du` recursive directory totals (of the
   entries shown — filtered-out files are not counted; implies `-s`).
   `json`/`yaml`/`csv` carry `size`/`mtime` and `link`/`unreadable`/`cycle` state too.
 - **Colour** — `--color auto|always|never` (directories bold blue, unreadable entries red) and
   `--rainbow` (a distinct hue per depth level).
-- **Sorting** — directories first, then `--sort name|size|mtime|ext` with natural,
-  case-insensitive name order (`file2` before `file10`); `-r` to reverse.
+- **Sorting** — directories first, then `--sort name|size|mtime|ext|none` with natural,
+  case-insensitive name order (`file2` before `file10`); `-r` to reverse. `--sort none` keeps
+  the order the source produced and skips the directories-first grouping too — "none" means
+  untouched — and `--no-dirs-first` drops that grouping while keeping a sort key.
 - **Symlink-safe** — links and directory junctions are leaves by default; `-l/--follow-symlinks`
   opts in, guarded against cycles (resolves reparse points on Windows, symlinks on POSIX).
 - **Path-list input** — `--from-file FILE` (`-` = stdin): build the tree from a newline list,
@@ -44,6 +53,14 @@ src
   for resolving listed paths (`… | arbor --from-file - myrepo` → a labelled tree with real
   sizes). Every format and filter still applies.
 - **`--print0`** for `xargs -0`-friendly paths output.
+- **Provenance** — `--meta` stamps the arbor version, a UTC timestamp, and the root list into
+  the output: `json` wraps the tree as `{"arbor": {…}, "tree": …}`, `csv` emits `#arbor …`
+  preamble lines before the header row. Opt-in precisely because both change the shape a
+  consumer parses; without the flag the output is byte-for-byte what it was.
+- **Per-format polish** — `mermaid` marks directory nodes with an `arborDirectory` class (a
+  name-only node otherwise cannot be told from a file) and `--no-fence` emits the bare graph
+  for a `.mmd` file; `html` names the root in `<title>`/`<h1>` and `--collapsed` renders every
+  directory folded.
 - **Output control** — write to a file (`-o FILE`), ASCII connectors (`--ascii`), plain
   indent without connectors (`--no-lines`), and omit the trailing summary (`--no-summary`).
 
