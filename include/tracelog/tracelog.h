@@ -3,11 +3,13 @@
  *
  * Features:
  *   - Simple, portable function call tracing for debugging and error reporting
- *   - Self-contained: frames are RECORDED into a fixed thread-local stack and the
- *     text is built only by trace_log_print; tracing does not borrow or mutate the
- *     log module's buffer or level
+ *   - Self-contained recording: frames are RECORDED into a fixed thread-local
+ *     stack and the text is built only by trace_log_print; push/pop never touch
+ *     the log module at all
  *   - Push, pop, print, query depth, and clear the current call stack
- *   - Printing honours the log module's configured output stream
+ *   - Printing routes through log_print_raw on an initialized log: it honours
+ *     the configured stream (nullptr = suppressed) AND mirrors into the log
+ *     buffer; with log uninitialized it falls back to a bare stderr write
  *
  * Usage Examples:
  *   @code
@@ -78,7 +80,10 @@ void trace_log_push(char const *const file, I32 const line, char const *const fu
 void trace_log_pop(void);
 
 /**
- * @brief Print the current trace log stack to the log module's configured stream.
+ * @brief Print the current trace log stack through the log module: the
+ *        configured stream (nullptr = suppressed) plus the log buffer, via
+ *        log_print_raw; falls back to a bare stderr write when log_init was
+ *        never called.
  */
 void trace_log_print(void);
 

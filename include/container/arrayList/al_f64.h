@@ -2,11 +2,11 @@
  * al_f64.h - Dynamic array list of F64 for the C Libraries Framework
  *
  * Features:
- *   - Dynamic, growable array of F64 (float) values
+ *   - Dynamic, growable array of F64 values
  *   - Arena or heap allocation support
  *   - Add, remove, access, and manage F64 elements efficiently
  *
- * Usage Example:
+ * Usage Examples:
  *   @code
  *   AL_F64 list = al_f64_init_1();
  *   al_f64_add_last(&list, 3.14f);
@@ -15,18 +15,38 @@
  *   @endcode
  *
  * Error Handling:
- *   All functions check for null pointers and invalid arguments. If invalid, the function returns early and logs an error.
+ *   Contract violations - a null self, an index past the size - go through
+ *   error_check_*, which LOGS AND ABORTS the process. It does not return early:
+ *   these are programming errors, not runtime conditions, and the old wording
+ *   here promised a recovery that has never existed.
+ *
+ *   Conditions that depend on a VALUE rather than on a broken contract are
+ *   refused instead, and never abort:
+ *     - an allocator that declines (a refused arena, or a capacity whose byte
+ *       size would wrap) leaves the list unchanged, and add() declines with it;
+ *     - back() and front() answer nullptr on an empty list;
+ *     - a stored nullptr element is a legal value, skipped on release.
  *
  * Thread Safety:
  *   Not thread-safe. Caller must synchronize if used from multiple threads.
  *
+ * Memory Management:
+ *   - The list owns only its backing buffer; the elements are plain values with nothing to
+ *     free. al_f64_uninit releases the buffer. Arena-backed lists are freed by releasing the arena.
+ *
+ * Performance Characteristics:
+ *   - Amortized O(1) append; O(n) insert/remove at an arbitrary index; O(1) indexed access.
+ *
+ * Dependencies:
+ *   - <allocator/allocator.h>
+ *
  * See al_f64.c for implementation details.
  */
 
-#ifndef CONTAINER_ARRAYLINKEDLIST_F64_H
-#define CONTAINER_ARRAYLINKEDLIST_F64_H
+#ifndef CONTAINER_ARRAYLIST_F64_H
+#define CONTAINER_ARRAYLIST_F64_H
 
-#include <util/allocator/allocator.h>
+#include <allocator/allocator.h>
 
 /**
  * @brief Dynamic array list of F64 values.
@@ -36,7 +56,7 @@ typedef struct {
     Arena   *allocator; /**< Arena allocator pointer (if used) */
 #endif // ARENA_IMPLEMENTATION
     USize   capacity;   /**< Allocated capacity */
-    F64*    data;       /**< Array of F64 values */
+    F64     *data;      /**< Array of F64 values */
     USize   size;       /**< Number of elements */
 } AL_F64;
 
@@ -53,6 +73,10 @@ AL_F64 al_f64_alloc_init_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Initialized AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_F64 al_f64_alloc_init_2(USize const capacity, Arena *allocator);
 
@@ -62,6 +86,15 @@ AL_F64 al_f64_alloc_init_2(USize const capacity, Arena *allocator);
  * @param data_size Number of elements.
  * @param allocator Arena pointer.
  * @return Initialized AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_F64 al_f64_alloc_init_3(F64 *const data, USize const data_size, Arena *allocator);
 
@@ -77,6 +110,10 @@ AL_F64* al_f64_alloc_new_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Pointer to new AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_F64* al_f64_alloc_new_2(USize const capacity, Arena *allocator);
 
@@ -95,6 +132,12 @@ AL_F64* al_f64_alloc_new_3(F64 *const data, USize const data_size, Arena *alloca
  * @param self Pointer to AL_F64.
  * @param data Value to add.
  * @param index Index to insert at.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
  */
 void al_f64_add(AL_F64 *const self, F64 const data, USize const index);
 
@@ -102,6 +145,12 @@ void al_f64_add(AL_F64 *const self, F64 const data, USize const index);
  * @brief Add a value at the beginning.
  * @param self Pointer to AL_F64.
  * @param data Value to add.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
  */
 void al_f64_add_first(AL_F64 *const self, F64 const data);
 
@@ -109,6 +158,11 @@ void al_f64_add_first(AL_F64 *const self, F64 const data);
  * @brief Add a value at the end.
  * @param self Pointer to AL_F64.
  * @param data Value to add.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ *         Where the element type owns memory of its own, that ownership
+ *         transfers to this list and is released by remove/clear/uninit.
  */
 void al_f64_add_last(AL_F64 *const self, F64 const data);
 
@@ -117,13 +171,18 @@ void al_f64_add_last(AL_F64 *const self, F64 const data);
  * @param self Pointer to AL_F64.
  * @param index Index to access.
  * @return Pointer to value at index.
+ * @note Bounded by size, not capacity. The slots a clear() leaves inside the
+ *         retained capacity are out of contract - reading one is a caller error,
+ *         not a way to inspect a released element.
  */
 F64* al_f64_at(AL_F64 const *const self, USize const index);
 
 /**
  * @brief Get the last value in the list.
  * @param self Pointer to AL_F64.
- * @return Pointer to last value.
+ * @return Pointer to the last value, or nullptr when the list is empty.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 F64* al_f64_back(AL_F64 const *const self);
 
@@ -149,14 +208,16 @@ bool al_f64_empty(AL_F64 const *const self);
 /**
  * @brief Get the first value in the list.
  * @param self Pointer to AL_F64.
- * @return Pointer to first value.
+ * @return Pointer to the first value, or nullptr when the list is empty.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 F64* al_f64_front(AL_F64 const *const self);
 
 /**
- * @brief Get the capacity pointer.
+ * @brief Get the element capacity.
  * @param self Pointer to AL_F64.
- * @return Pointer to capacity value.
+ * @return The number of elements the list can hold before it must grow.
  */
 USize al_f64_get_capacity(AL_F64 const *const self);
 
@@ -168,9 +229,9 @@ USize al_f64_get_capacity(AL_F64 const *const self);
 F64* al_f64_get_data(AL_F64 const *const self);
 
 /**
- * @brief Get the size pointer.
+ * @brief Get the element count.
  * @param self Pointer to AL_F64.
- * @return Pointer to size value.
+ * @return The number of elements currently stored.
  */
 USize al_f64_get_size(AL_F64 const *const self);
 
@@ -184,6 +245,10 @@ AL_F64 al_f64_init_1(void);
  * @brief Initialize array list with capacity.
  * @param capacity Initial capacity.
  * @return Initialized AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_F64 al_f64_init_2(USize const capacity);
 
@@ -192,6 +257,15 @@ AL_F64 al_f64_init_2(USize const capacity);
  * @param data Array of F64 values.
  * @param data_size Number of elements.
  * @return Initialized AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_F64 al_f64_init_3(F64 *const data, USize const data_size);
 
@@ -205,6 +279,10 @@ AL_F64* al_f64_new_1(void);
  * @brief Allocate a new AL_F64 with capacity on the heap.
  * @param capacity Initial capacity.
  * @return Pointer to new AL_F64.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_F64* al_f64_new_2(USize const capacity);
 
@@ -239,6 +317,10 @@ void al_f64_remove_last(AL_F64 *const self);
  * @brief Reserve capacity for the list.
  * @param self Pointer to AL_F64.
  * @param capacity New capacity.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 void al_f64_reserve(AL_F64 *const self, USize const capacity);
 
@@ -248,6 +330,13 @@ void al_f64_reserve(AL_F64 *const self, USize const capacity);
  */
 void al_f64_shrink(AL_F64 *const self);
 
+/**
+ * @brief Release all memory and reset the list.
+ * @param self Pointer to AL_F64.
+ * @note Idempotent in every build. The freed pointer is cleared unconditionally
+ *         rather than under MEMORY_NON_DANGLING_POINTER, so a second uninit cannot
+ *         hand a released block back to the allocator.
+ */
 void al_f64_uninit(AL_F64 *const self);
 
-#endif // CONTAINER_ARRAYLINKEDLIST_F64_H
+#endif // CONTAINER_ARRAYLIST_F64_H

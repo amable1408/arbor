@@ -47,7 +47,7 @@
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/arena/arena_pool.h>
+#include <arena/arena_pool.h>
 
 /*==============================================================================
  * MARK: - Types
@@ -84,6 +84,27 @@ void* arena_pool_alloc(ArenaPool *const self, USize const block_count) {
 
     void *const buffer = arena_pool_try_alloc(self, block_count);
 
+    /* allocate treats exhaustion as a programmer error and aborts (the
+     * arena.h/allocator.h contract): an in-range block_count the pool cannot
+     * currently satisfy is no longer a silent nullptr into unchecked callers. */
+    error_check_message(LOG_METADATA, memory_empty(buffer), "arena_pool_alloc: pool exhausted");
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+void* arena_pool_alloc_bytes(ArenaPool *const self, USize const byte_count) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
+
+    /* The facade's byte-denominated adapter: ceil(bytes / block_size) blocks.
+     * block_size is the ALIGNED stride the pool actually hands out. */
+    USize const block_count = byte_count / self->block_size + (byte_count % self->block_size != 0 ? 1 : 0);
+    void *const buffer      = arena_pool_alloc(self, block_count);
+
     trace_log_pop();
 
     return buffer;
@@ -114,7 +135,15 @@ void arena_pool_free(ArenaPool *const self, void *const buffer) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "buffer", (void*) buffer);
+
+    /* A null buffer is IGNORED, matching free(NULL) and arena_stack_free: the
+     * generic release seam forwards empty owners here routinely (a container
+     * created and never grown has data == nullptr). */
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return;
+    }
 
     /* No error_check on size: releasing the pool's last block drives size to 0, so a second
      * release of that pointer - precisely what the free_list check below is written to absorb -
@@ -290,4 +319,22 @@ void* arena_pool_try_alloc(ArenaPool *const self, USize const block_count) {
     trace_log_pop();
 
     return (U8*) self->data + self->block_size * start;
+}
+
+void* arena_pool_try_alloc_bytes(ArenaPool *const self, USize const byte_count) {
+    trace_log_push(LOG_METADATA);
+
+    if (memory_empty(self) || byte_count == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
+    /* See arena_pool_alloc_bytes: the facade's byte-denominated adapter. */
+    USize const block_count = byte_count / self->block_size + (byte_count % self->block_size != 0 ? 1 : 0);
+    void *const buffer      = arena_pool_try_alloc(self, block_count);
+
+    trace_log_pop();
+
+    return buffer;
 }

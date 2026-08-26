@@ -124,69 +124,29 @@ static ArborColor _arbor_color_from_name(char const *const name) {
     return ARBOR_COLOR_AUTO;
 }
 
-// Build a nullptr-terminated array of owned C-string copies from a collected list
-// argument, or nullptr when the argument was not given. The elements are owned by the
-// array (treat their contents as read-only); free the whole thing with
-// _arbor_string_list_free.
-static char** _arbor_string_list(ArgParser const *const parser, char const *const name) {
-    trace_log_push(LOG_METADATA);
+// Adapts _arbor_bytes_from_text to argparse's converter seam, so --min-size is parsed and
+// refused INSIDE argparse_parse. It used to be read as text and parsed in main() - which is
+// how a bad --min-size once emptied the user's -o file: the refusal came after the "wb" open
+// had already truncated it. A converter cannot be late.
+static bool _arbor_convert_bytes(Arg const *const arg, char const *const text, void *const user, ArgValue *const out, char const **const message) {
+    (void) arg;
+    (void) user;
 
-    error_check_null(LOG_METADATA, "parser", (void*) parser);
-    error_check_null(LOG_METADATA, "name", (void*) name);
+    USize bytes = 0;
 
-    AL_Str const *const list = argparse_get_list_str(parser, name);
+    if (!_arbor_bytes_from_text(text, &bytes)) {
+        *message = "expected a byte count, optionally suffixed K, M or G";
 
-    if (list == nullptr) {
-        trace_log_pop();
-
-        return nullptr;
+        return false;
     }
 
-    USize const size = al_str_get_size(list);
-
-    if (size == 0) {
-        trace_log_pop();
-
-        return nullptr;
+    // Defensive: argparse refuses the converter/list combination from both directions,
+    // so this is non-null today - but the crash if that ever regresses lands here.
+    if (out != nullptr) {
+        out->as_u = bytes;
     }
 
-    char **const out = (char**) memory_alloc((size + 1) * sizeof(char*));
-
-    error_check_null(LOG_METADATA, "out", (void*) out);
-
-    for (USize i = 0; i < size; i += 1) {
-        Str const *const item = al_str_at(list, i);
-        USize const item_size = str_get_size(item);
-
-        // An empty glob (e.g. -e "") is carried as str_init_1, whose data is nullptr - and
-        // char_new_3 still rejects a null source (the zero SIZE is fine since "" became a
-        // legal value, but the null pointer is a separate guard). Build the owned "" directly.
-        if (item_size == 0) {
-            out[i]    = char_new_1(1);
-            out[i][0] = '\0';
-        }
-        else {
-            out[i] = char_new_3(str_get_data(item), item_size);
-        }
-    }
-
-    out[size] = nullptr;
-
-    trace_log_pop();
-
-    return out;
-}
-
-static void _arbor_string_list_free(char **const list) {
-    if (list == nullptr) {
-        return;
-    }
-
-    for (USize i = 0; list[i] != nullptr; i += 1) {
-        char_delete(list[i]);
-    }
-
-    memory_free(list);
+    return true;
 }
 
 /*==============================================================================
@@ -225,11 +185,12 @@ int main(int argc, char **argv) {
     argparse_flag(parser, "-l", "--follow-symlinks", "Descend into symlinks and junctions (cycle-guarded).");
     argparse_flag(parser, "-p", "--prune", "Drop directories that contain no files (after filtering).");
     argparse_flag(parser, nullptr, "--ascii", "Use ASCII connectors instead of box-drawing.");
-    argparse_flag(parser, nullptr, "--no-lines", "Drop the tree connectors; show only indented names.");
+    argparse_flag_negatable(parser, nullptr, "--lines", "--no-lines", "Draw the tree connectors.", true);
     argparse_append(parser, "-e", "--exclude", ARG_STRING, "Exclude entries matching a glob (a glob with '/' matches the path; repeatable).");
     argparse_append(parser, "-i", "--include", ARG_STRING, "Keep only files matching a glob (a glob with '/' matches the path; repeatable).");
     argparse_option(parser, nullptr, "--filelimit", ARG_NUMBER_U, "Do not descend directories holding more than this many entries (0 = unlimited).");
-    argparse_option(parser, nullptr, "--min-size", ARG_STRING, "Drop files smaller than SIZE bytes (K, M, G suffixes are powers of 1024).");
+    argparse_set_converter(argparse_option(parser, nullptr, "--min-size", ARG_NUMBER_U,
+        "Drop files smaller than SIZE bytes (K, M, G suffixes are powers of 1024)."), _arbor_convert_bytes, nullptr);
 
     argparse_flag(parser, "-s", "--size", "Show file sizes.");
     argparse_flag(parser, nullptr, "--bytes", "Show raw byte counts instead of human units.");
@@ -238,11 +199,11 @@ int main(int argc, char **argv) {
     argparse_flag(parser, "-c", "--counts", "Show child counts on directories.");
     argparse_flag(parser, "-F", "--classify", "Append '/' to directories and '@' to links.");
     argparse_flag(parser, "-r", "--reverse", "Reverse the sort order.");
-    argparse_flag(parser, nullptr, "--no-dirs-first", "Do not group directories ahead of files; sort every entry together.");
-    argparse_flag(parser, nullptr, "--no-summary", "Omit the trailing summary line.");
+    argparse_flag_negatable(parser, nullptr, "--dirs-first", "--no-dirs-first", "Group directories ahead of files.", true);
+    argparse_flag_negatable(parser, nullptr, "--summary", "--no-summary", "Print the trailing summary line.", true);
     argparse_flag(parser, nullptr, "--print0", "Separate paths-format entries with NUL instead of newline (xargs -0).");
     argparse_flag(parser, nullptr, "--meta", "Stamp version, timestamp and roots into the output (json envelope / csv preamble).");
-    argparse_flag(parser, nullptr, "--no-fence", "Mermaid: omit the ```mermaid code fence around the graph.");
+    argparse_flag_negatable(parser, nullptr, "--fence", "--no-fence", "Mermaid: wrap the graph in a ```mermaid code fence.", true);
     argparse_flag(parser, nullptr, "--collapsed", "HTML: render every directory collapsed instead of open.");
 
     Arg *const sort = argparse_option(parser, nullptr, "--sort", ARG_STRING, "Sort key: name, size, mtime, ext, or none (source order).");
@@ -258,13 +219,7 @@ int main(int argc, char **argv) {
     ArgParseResult const result = argparse_parse(parser, argc, argv);
 
     if (result != ARGPARSE_OK) {
-        if (result != ARGPARSE_EXIT_HELP && result != ARGPARSE_EXIT_VERSION) {
-            char *const message = argparse_error_message(parser);
-
-            if (!memory_empty((void*) message)) { fprintf(stderr, "arbor: %s\n", message); }
-        }
-
-        I32 const code = argparse_exit_code(result);
+        I32 const code = argparse_report(parser, result, "arbor", stderr);
 
         argparse_delete(&parser);
 
@@ -273,9 +228,24 @@ int main(int argc, char **argv) {
 
     // Validate the source BEFORE opening -o: file_open_1("wb") truncates the target, so a
     // missing root/list must fail here rather than leave the user's -o file emptied.
-    char **const dirs           = _arbor_string_list(parser, "dir");
+    bool list_refused           = false;
+    char **const dirs           = argparse_new_list_raw(parser, "dir", &list_refused);
     char const *const from_file = argparse_get_raw(parser, "from-file");
     USize dirs_size             = 0;
+
+    // nullptr means "no roots given" AND "could not allocate the copy". Without the flag the
+    // second reads as the first and arbor exports the current directory instead of the roots
+    // the user named - a wrong answer where a refusal was owed.
+    if (list_refused) {
+        fputs("arbor: out of memory reading the root list\n", stderr);
+        // Symmetric with the two sibling refusal branches. dirs is nullptr here today,
+        // because argparse_new_list_raw cleans up before it reports a refusal - but that
+        // is a remote invariant, and the free is null-safe either way.
+        argparse_delete_list_raw(dirs);
+        argparse_delete(&parser);
+
+        return 1;
+    }
 
     if (dirs != nullptr) {
         while (dirs[dirs_size] != nullptr) {
@@ -291,7 +261,7 @@ int main(int argc, char **argv) {
         // export something other than what was asked for.
         if (dirs_size > 1) {
             fputs("arbor: --from-file takes at most one root label\n", stderr);
-            _arbor_string_list_free(dirs);
+            argparse_delete_list_raw(dirs);
             argparse_delete(&parser);
 
             return 1;
@@ -327,7 +297,26 @@ int main(int argc, char **argv) {
 
     if (unreadable != nullptr) {
         fprintf(stderr, "arbor: cannot read '%s'\n", unreadable);
-        _arbor_string_list_free(dirs);
+        argparse_delete_list_raw(dirs);
+        argparse_delete(&parser);
+
+        return 1;
+    }
+
+    // Built BEFORE -o is opened, for the reason stated above the root list: opening "wb"
+    // truncates the target, so a refusal after that point leaves the user's file emptied.
+    bool exclude_refused = false;
+    bool include_refused = false;
+    char **const exclude = argparse_new_list_raw(parser, "exclude", &exclude_refused);
+    char **const include = argparse_new_list_raw(parser, "include", &include_refused);
+
+    // A dropped filter does not fail, it exports the entries the user explicitly asked to
+    // leave out - so refuse rather than proceed.
+    if (exclude_refused || include_refused) {
+        fputs("arbor: out of memory reading the filter lists\n", stderr);
+        argparse_delete_list_raw(dirs);
+        argparse_delete_list_raw(exclude);
+        argparse_delete_list_raw(include);
         argparse_delete(&parser);
 
         return 1;
@@ -341,34 +330,13 @@ int main(int argc, char **argv) {
 
         if (memory_empty((void*) out)) {
             fprintf(stderr, "arbor: cannot open output file '%s'\n", output_path);
-            _arbor_string_list_free(dirs);
+            argparse_delete_list_raw(dirs);
+            argparse_delete_list_raw(exclude);
+            argparse_delete_list_raw(include);
             argparse_delete(&parser);
 
             return 1;
         }
-    }
-
-    char **const exclude = _arbor_string_list(parser, "exclude");
-    char **const include = _arbor_string_list(parser, "include");
-
-    // Rejected rather than clamped: --min-size is a threshold, and one that silently became
-    // some other number would filter the export in a way the user never asked for.
-    char const *const min_size_text = argparse_get_raw(parser, "min-size");
-    USize min_size                  = 0;
-
-    if (!memory_empty((void*) min_size_text) && !_arbor_bytes_from_text(min_size_text, &min_size)) {
-        fprintf(stderr, "arbor: invalid --min-size '%s' (expected a byte count, optionally suffixed K, M or G)\n", min_size_text);
-        _arbor_string_list_free(dirs);
-        _arbor_string_list_free(exclude);
-        _arbor_string_list_free(include);
-
-        if (out != stdout) {
-            file_close(&out);
-        }
-
-        argparse_delete(&parser);
-
-        return 1;
     }
 
     // ArborOptions::depth is a U32, and a bare cast would truncate: --depth 4294967296 would
@@ -395,7 +363,7 @@ int main(int argc, char **argv) {
     options.follow_symlinks = argparse_get_bool(parser, "follow-symlinks");
     options.prune           = argparse_get_bool(parser, "prune");
     options.ascii           = argparse_get_bool(parser, "ascii");
-    options.no_lines        = argparse_get_bool(parser, "no-lines");
+    options.no_lines        = !argparse_get_bool(parser, "lines");
     options.classify        = argparse_get_bool(parser, "classify");
     options.show_size       = argparse_get_bool(parser, "size");
     options.show_bytes      = argparse_get_bool(parser, "bytes");
@@ -403,15 +371,17 @@ int main(int argc, char **argv) {
     options.show_mtime      = argparse_get_bool(parser, "mtime");
     options.show_counts     = argparse_get_bool(parser, "counts");
     options.reverse         = argparse_get_bool(parser, "reverse");
-    options.no_dirs_first   = argparse_get_bool(parser, "no-dirs-first");
+    options.no_dirs_first   = !argparse_get_bool(parser, "dirs-first");
     options.filelimit       = argparse_get_number_u(parser, "filelimit");
-    options.min_size        = min_size;
+    // Converted during argparse_parse now, so a bad --min-size is refused before main()
+    // opens anything - the ordering the hand-rolled parse got wrong.
+    options.min_size        = argparse_get_number_u(parser, "min-size");
     options.exclude         = (char const *const *) exclude;
     options.include         = (char const *const *) include;
-    options.summary         = !argparse_get_bool(parser, "no-summary");
+    options.summary         = argparse_get_bool(parser, "summary");
     options.print0          = argparse_get_bool(parser, "print0");
     options.meta            = argparse_get_bool(parser, "meta");
-    options.no_fence        = argparse_get_bool(parser, "no-fence");
+    options.no_fence        = !argparse_get_bool(parser, "fence");
     options.collapsed       = argparse_get_bool(parser, "collapsed");
     options.out             = out;
 
@@ -436,9 +406,9 @@ int main(int argc, char **argv) {
         }
     }
 
-    _arbor_string_list_free(dirs);
-    _arbor_string_list_free(exclude);
-    _arbor_string_list_free(include);
+    argparse_delete_list_raw(dirs);
+    argparse_delete_list_raw(exclude);
+    argparse_delete_list_raw(include);
 
     if (out != stdout) {
         file_close(&out);

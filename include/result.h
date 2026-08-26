@@ -141,8 +141,8 @@ static inline CFW_ATTR_CONST Result result_make(U32 const category, U32 const co
     if (flags > RESULT_FLAG_MASK) {
         abort(); /* flags spill out of bits 0-7 */
     }
-    if (flags != 0 && category == 0) {
-        abort(); /* a flagged Result needs a category */
+    if ((flags != 0 || code != 0) && category == 0) {
+        abort(); /* a nonzero Result (flags or code) needs a category */
     }
 #endif
     return (Result) (category | ((code << RESULT_CODE_SHIFT) & RESULT_CODE_MASK) | flags);

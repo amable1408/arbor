@@ -2,11 +2,11 @@
  * al_void.h - Dynamic array list of void* for the C Libraries Framework
  *
  * Features:
- *   - Dynamic, growable array of non-owning void* pointers
+ *   - Dynamic, growable array of void* pointers
  *   - Arena or heap allocation support
  *   - Add, remove, access, and manage pointer elements efficiently
  *
- * Usage Example:
+ * Usage Examples:
  *   @code
  *   AL_Void list = al_void_init_1();
  *   al_void_add_last(&list, some_pointer);
@@ -14,23 +14,39 @@
  *   al_void_uninit(&list);
  *   @endcode
  *
- * Ownership:
- *   The list stores raw pointers and never owns, copies, or frees the pointed-to
- *   objects; only the backing array is managed. The caller owns the elements.
- *
  * Error Handling:
- *   All functions check for null pointers and invalid arguments. If invalid, the function returns early and logs an error.
+ *   Contract violations - a null self, an index past the size - go through
+ *   error_check_*, which LOGS AND ABORTS the process. It does not return early:
+ *   these are programming errors, not runtime conditions, and the old wording
+ *   here promised a recovery that has never existed.
+ *
+ *   Conditions that depend on a VALUE rather than on a broken contract are
+ *   refused instead, and never abort:
+ *     - an allocator that declines (a refused arena, or a capacity whose byte
+ *       size would wrap) leaves the list unchanged, and add() declines with it;
+ *     - back() and front() answer nullptr on an empty list;
+ *     - a stored nullptr element is a legal value, skipped on release.
  *
  * Thread Safety:
  *   Not thread-safe. Caller must synchronize if used from multiple threads.
  *
+ * Memory Management:
+ *   - Non-owning: only the pointer array is allocated. al_void_uninit releases that array;
+ *     the pointed-to objects remain the caller's to free.
+ *
+ * Performance Characteristics:
+ *   - Amortized O(1) append; O(n) insert/remove at an arbitrary index; O(1) indexed access.
+ *
+ * Dependencies:
+ *   - <allocator/allocator.h>
+ *
  * See al_void.c for implementation details.
  */
 
-#ifndef CONTAINER_ARRAYLINKEDLIST_VOID_H
-#define CONTAINER_ARRAYLINKEDLIST_VOID_H
+#ifndef CONTAINER_ARRAYLIST_VOID_H
+#define CONTAINER_ARRAYLIST_VOID_H
 
-#include <util/allocator/allocator.h>
+#include <allocator/allocator.h>
 
 /**
  * @brief Dynamic array list of void* pointers.
@@ -40,7 +56,7 @@ typedef struct {
     Arena   *allocator; /**< Arena allocator pointer (if used) */
 #endif // ARENA_IMPLEMENTATION
     USize   capacity;   /**< Allocated capacity */
-    void**  data;       /**< Array of void* pointers */
+    void    **data;     /**< Array of void* pointers */
     USize   size;       /**< Number of elements */
 } AL_Void;
 
@@ -57,6 +73,10 @@ AL_Void al_void_alloc_init_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Initialized AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Void al_void_alloc_init_2(USize const capacity, Arena *allocator);
 
@@ -66,6 +86,15 @@ AL_Void al_void_alloc_init_2(USize const capacity, Arena *allocator);
  * @param data_size Number of elements.
  * @param allocator Arena pointer.
  * @return Initialized AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Void al_void_alloc_init_3(void **const data, USize const data_size, Arena *allocator);
 
@@ -81,6 +110,10 @@ AL_Void* al_void_alloc_new_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Pointer to new AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Void* al_void_alloc_new_2(USize const capacity, Arena *allocator);
 
@@ -99,6 +132,12 @@ AL_Void* al_void_alloc_new_3(void **const data, USize const data_size, Arena *al
  * @param self Pointer to AL_Void.
  * @param data Pointer to add.
  * @param index Index to insert at.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
  */
 void al_void_add(AL_Void *const self, void *const data, USize const index);
 
@@ -106,6 +145,12 @@ void al_void_add(AL_Void *const self, void *const data, USize const index);
  * @brief Add a pointer at the beginning.
  * @param self Pointer to AL_Void.
  * @param data Pointer to add.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
  */
 void al_void_add_first(AL_Void *const self, void *const data);
 
@@ -113,6 +158,11 @@ void al_void_add_first(AL_Void *const self, void *const data);
  * @brief Add a pointer at the end.
  * @param self Pointer to AL_Void.
  * @param data Pointer to add.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ *         Where the element type owns memory of its own, that ownership
+ *         transfers to this list and is released by remove/clear/uninit.
  */
 void al_void_add_last(AL_Void *const self, void *const data);
 
@@ -121,6 +171,9 @@ void al_void_add_last(AL_Void *const self, void *const data);
  * @param self Pointer to AL_Void.
  * @param index Index to access.
  * @return Address of the pointer slot at index.
+ * @note Bounded by size, not capacity. The slots a clear() leaves inside the
+ *         retained capacity are out of contract - reading one is a caller error,
+ *         not a way to inspect a released element.
  */
 void** al_void_at(AL_Void const *const self, USize const index);
 
@@ -128,6 +181,8 @@ void** al_void_at(AL_Void const *const self, USize const index);
  * @brief Get the last slot in the list.
  * @param self Pointer to AL_Void.
  * @return Address of the last pointer slot.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 void** al_void_back(AL_Void const *const self);
 
@@ -154,6 +209,8 @@ bool al_void_empty(AL_Void const *const self);
  * @brief Get the first slot in the list.
  * @param self Pointer to AL_Void.
  * @return Address of the first pointer slot.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 void** al_void_front(AL_Void const *const self);
 
@@ -188,6 +245,10 @@ AL_Void al_void_init_1(void);
  * @brief Initialize array list with capacity.
  * @param capacity Initial capacity.
  * @return Initialized AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Void al_void_init_2(USize const capacity);
 
@@ -196,6 +257,15 @@ AL_Void al_void_init_2(USize const capacity);
  * @param data Array of void* pointers.
  * @param data_size Number of elements.
  * @return Initialized AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Void al_void_init_3(void **const data, USize const data_size);
 
@@ -209,6 +279,10 @@ AL_Void* al_void_new_1(void);
  * @brief Allocate a new AL_Void with capacity on the heap.
  * @param capacity Initial capacity.
  * @return Pointer to new AL_Void.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Void* al_void_new_2(USize const capacity);
 
@@ -243,6 +317,10 @@ void al_void_remove_last(AL_Void *const self);
  * @brief Reserve capacity for the list.
  * @param self Pointer to AL_Void.
  * @param capacity New capacity.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 void al_void_reserve(AL_Void *const self, USize const capacity);
 
@@ -255,7 +333,10 @@ void al_void_shrink(AL_Void *const self);
 /**
  * @brief Release the backing array and reset the list.
  * @param self Pointer to AL_Void.
+ * @note Idempotent in every build. The freed pointer is cleared unconditionally
+ *         rather than under MEMORY_NON_DANGLING_POINTER, so a second uninit cannot
+ *         hand a released block back to the allocator.
  */
 void al_void_uninit(AL_Void *const self);
 
-#endif // CONTAINER_ARRAYLINKEDLIST_VOID_H
+#endif // CONTAINER_ARRAYLIST_VOID_H

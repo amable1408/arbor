@@ -4,7 +4,7 @@
  * See allocator.h for API documentation, usage, and error handling notes.
  */
 
-#include <util/allocator/allocator.h>
+#include <allocator/allocator.h>
 
 /*==============================================================================
  * MARK: - API
@@ -26,7 +26,11 @@ void* allocator_borrow(USize const byte_count)
 
         return buffer;
     } else {
-        if (allocator->allocate == nullptr) {
+        /* A null handler is a REFUSED arena (arena_init_2 rejects bad geometry
+         * by leaving handler null with live hooks); calling through would abort
+         * inside the arena's own self check, at a site that points away from
+         * the failed init. Same graceful nullptr as a null hook. */
+        if (allocator->allocate == nullptr || allocator->handler == nullptr) {
             trace_log_pop();
 
             return nullptr;
@@ -71,7 +75,8 @@ void allocator_release(void *const buffer)
     if (allocator == nullptr) {
         memory_free(buffer);
     } else {
-        if (allocator->deallocate != nullptr) {
+        /* Null handler = refused/uninitialized arena; a no-op, as with a null hook. */
+        if (allocator->deallocate != nullptr && allocator->handler != nullptr) {
             allocator->deallocate(allocator->handler, buffer);
         }
     }
@@ -99,7 +104,8 @@ void* allocator_try_borrow(USize const byte_count)
         return buffer;
     }
 
-    if (allocator->try_allocate == nullptr) {
+    /* Null handler = refused/uninitialized arena; nullptr, as with a null hook. */
+    if (allocator->try_allocate == nullptr || allocator->handler == nullptr) {
         trace_log_pop();
 
         return nullptr;
@@ -118,4 +124,3 @@ void* allocator_try_borrow(USize const byte_count)
     return buffer;
 #endif // ARENA_IMPLEMENTATION
 }
-

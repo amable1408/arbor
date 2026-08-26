@@ -42,36 +42,8 @@
 #include <tracelog/tracelog.h>
 
 /*==============================================================================
- * MARK: - Typedefs and Enums
- *============================================================================*/
-/**
- * @enum ErrorStatus
- * @brief Error status codes for common error types.
- */
-typedef enum {
-    ERROR_STATUS_BAD_FORMAT,
-    ERROR_STATUS_NON_VALUE_INT,
-    ERROR_STATUS_NON_VALUE_UINT,
-    ERROR_STATUS_NULL_POINTER,
-    ERROR_STATUS_OUT_OF_BOUND,
-    ERROR_STATUS_WRONG_RETURN,
-    ERROR_STATUS_WRONG_VALUE_INT,
-    ERROR_STATUS_WRONG_VALUE_UINT
-} ErrorStatus;
-
-/*==============================================================================
  * MARK: - Public API
  *============================================================================*/
-/**
- * @brief Abort unconditionally with a bad-format error.
- * @param file     Source file (__FILE__).
- * @param line     Source line (__LINE__).
- * @param function Source function (__func__).
- * @param variable Name of the variable being reported.
- * @param value    Value that caused the error.
- */
-void error_fail_bad_format(char const *const file, I32 const line, char const *const function, char const *const variable, char const *const value);
-
 /**
  * @brief Abort with a message when cond is true.
  * @param file     Source file (__FILE__).
@@ -81,16 +53,6 @@ void error_fail_bad_format(char const *const file, I32 const line, char const *c
  * @param value    Message to log with the error.
  */
 void error_check_message(char const *const file, I32 const line, char const *const function, bool const cond, char const *const value);
-
-/**
- * @brief Abort when value is a null pointer.
- * @param file     Source file (__FILE__).
- * @param line     Source line (__LINE__).
- * @param function Source function (__func__).
- * @param variable Name of the variable being checked.
- * @param value    Pointer value to check.
- */
-void error_check_null(char const *const file, I32 const line, char const *const function, char const *const variable, void const *const value);
 
 /**
  * @brief Abort when a floating-point value equals zero.
@@ -123,6 +85,16 @@ void error_check_non_value_int(char const *const file, I32 const line, char cons
 void error_check_non_value_uint(char const *const file, I32 const line, char const *const function, char const *const variable, USize const value);
 
 /**
+ * @brief Abort when value is a null pointer.
+ * @param file     Source file (__FILE__).
+ * @param line     Source line (__LINE__).
+ * @param function Source function (__func__).
+ * @param variable Name of the variable being checked.
+ * @param value    Pointer value to check.
+ */
+void error_check_null(char const *const file, I32 const line, char const *const function, char const *const variable, void const *const value);
+
+/**
  * @brief Abort when a signed out-of-bounds condition holds.
  * @param file        Source file (__FILE__).
  * @param line        Source line (__LINE__).
@@ -134,7 +106,10 @@ void error_check_non_value_uint(char const *const file, I32 const line, char con
  * @param cond        Condition string (e.g. "i >= max").
  * @param value       Condition result (true if out of bounds).
  */
-void error_check_out_of_bound_int(char const *const file, I32 const line, char const *const function, char const *const var_name_0, ISize const var_value_0, char const *const var_name_1, ISize const var_value_1, char const *const cond, bool const value);
+void error_check_out_of_bound_int(
+    char const *const file, I32 const line, char const *const function,
+    char const *const var_name_0, ISize const var_value_0, char const *const var_name_1, ISize const var_value_1,
+    char const *const cond, bool const value);
 
 /**
  * @brief Abort when an unsigned out-of-bounds condition holds.
@@ -148,7 +123,10 @@ void error_check_out_of_bound_int(char const *const file, I32 const line, char c
  * @param cond        Condition string (e.g. "i >= max").
  * @param value       Condition result (true if out of bounds).
  */
-void error_check_out_of_bound_uint(char const *const file, I32 const line, char const *const function, char const *const var_name_0, USize const var_value_0, char const *const var_name_1, USize const var_value_1, char const *const cond, bool const value);
+void error_check_out_of_bound_uint(
+    char const *const file, I32 const line, char const *const function,
+    char const *const var_name_0, USize const var_value_0, char const *const var_name_1, USize const var_value_1,
+    char const *const cond, bool const value);
 
 /**
  * @brief Abort when a wrong-value condition holds.
@@ -159,5 +137,18 @@ void error_check_out_of_bound_uint(char const *const file, I32 const line, char 
  * @param value    Condition result (true aborts).
  */
 void error_check_wrong_value(char const *const file, I32 const line, char const *const function, char const *const variable, bool const value);
+
+/**
+ * @brief Abort unconditionally with a bad-format error - in EVERY build.
+ *        Unlike the error_check_* family this is a deliberate fatal, so only
+ *        the pretty (log/tracelog) reporting is gated by ERROR_CHECK_ENABLED;
+ *        release builds still write a bare stderr line and abort().
+ * @param file     Source file (__FILE__).
+ * @param line     Source line (__LINE__).
+ * @param function Source function (__func__).
+ * @param variable Name of the variable being reported.
+ * @param value    Value that caused the error.
+ */
+void error_fail_bad_format(char const *const file, I32 const line, char const *const function, char const *const variable, char const *const value);
 
 #endif // ERROR_H

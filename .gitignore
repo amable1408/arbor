@@ -14,3 +14,6 @@ CMakeFiles/
 # Fuzz/stress scratch (kept out of the tree)
 /corpus/
 crash-*
+
+# Local-only CI reproduction helper (not part of the package)
+/.ci_asan_local.sh

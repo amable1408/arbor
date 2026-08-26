@@ -29,7 +29,7 @@
  *   Dispatch is a single indirect call into the selected strategy.
  *
  * Dependencies:
- *   - The arena strategy headers under util/arena and the framework types.
+ *   - The arena strategy headers under arena and the framework types.
  *
  * See arena.c for implementation details.
  */
@@ -41,9 +41,9 @@
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/arena/arena_linear.h>
-#include <util/arena/arena_pool.h>
-#include <util/arena/arena_stack.h>
+#include <arena/arena_linear.h>
+#include <arena/arena_pool.h>
+#include <arena/arena_stack.h>
 
 /*==============================================================================
  * MARK: - Types
@@ -61,7 +61,9 @@ typedef enum {
 /**
  * @brief Type Prototype for arena handler (interface for all arena types).
  *
- * This struct acts as a generic interface for arena implementations. All fields are void*.
+ * An OPAQUE handle: it only ever crosses the seam as a pointer, no _vp_ slot is
+ * read through this type, and its size is NOT a layout contract implementations
+ * must mirror (ArenaPool carries more fields and nothing breaks).
  */
 typedef struct {
     void *_vp_0;
@@ -82,15 +84,6 @@ typedef void* (*FpArenaAlloc)(TpArena *const self, USize const byte_count);
 typedef void (*FpArenaFree)(TpArena *const self, void *const buffer);
 
 /**
- * @brief Arena hooks for allocation and deallocation.
- */
-typedef struct {
-    FpArenaAlloc allocate;
-    FpArenaFree  deallocate;
-    FpArenaAlloc try_allocate;
-} ArenaHooks;
-
-/**
  * @brief Arena object (strategy + handler + hooks).
  *
  * `allocate` treats exhaustion as a programmer error and ends the process;
@@ -109,17 +102,10 @@ typedef struct {
  * MARK: - API
  *============================================================================*/
 
-/**
- * @brief Clear and delete the arena handler for the given arena type.
- *
- * Frees all memory associated with the arena's handler (linear, pool, or stack).
- * After this call, the arena's handler pointer is invalid and should not be used.
- *
- * @param self Pointer to the Arena object.
- * @param arena_type The type of arena to clear (ARENA_TYPE_LINEAR, ARENA_TYPE_POOL, ARENA_TYPE_STACK).
- * @note Checks for null pointers and invalid arguments. Not thread-safe.
- */
-void arena_uninit(Arena *const self, ArenaType const arena_type);
+/* Gated with the definitions: an ARENA_IMPLEMENTATION-less build must fail at
+ * COMPILE time at the call site, not fall off the end of an empty non-void
+ * body at run time (allocator.h precedent). */
+#ifdef ARENA_IMPLEMENTATION
 
 /**
  * @brief Initialize an Arena with a given total byte count and arena type.
@@ -145,5 +131,18 @@ Arena arena_init_1(USize const byte_count, ArenaType const arena_type);
  * @note Checks for invalid arguments. Not thread-safe.
  */
 Arena arena_init_2(USize const byte_size, USize const byte_count, ArenaType const arena_type);
+
+/**
+ * @brief Clear and delete the arena handler for the given arena type.
+ *
+ * Frees all memory associated with the arena's handler (linear, pool, or stack).
+ * After this call, the arena's handler pointer is invalid and should not be used.
+ *
+ * @param self Pointer to the Arena object.
+ * @param arena_type The type of arena to clear (ARENA_TYPE_LINEAR, ARENA_TYPE_POOL, ARENA_TYPE_STACK).
+ * @note Checks for null pointers and invalid arguments. Not thread-safe.
+ */
+void arena_uninit(Arena *const self, ArenaType const arena_type);
+#endif // ARENA_IMPLEMENTATION
 
 #endif // ARENA_H

@@ -4,7 +4,7 @@
  * See arena_linear.h for public API documentation.
  */
 
-#include <util/arena/arena_linear.h>
+#include <arena/arena_linear.h>
 
 /*==============================================================================
  * MARK: - Memory Layout
@@ -50,10 +50,6 @@ struct ArenaLinear {
 
     /* Current bump offset from data, also used byte count. */
     USize size;
-
-    /* Reserved allocator-interface slots. */
-    void *_unused_0;
-    void *_unused_1;
 };
 
 /*==============================================================================
@@ -73,6 +69,12 @@ void* arena_linear_alloc(ArenaLinear *const self, USize const byte_count) {
         "MEMORY_ALIGN_UP(byte_count) > self->capacity - self->size", MEMORY_ALIGN_UP(byte_count) > self->capacity - self->size);
 
     void *const buffer = arena_linear_try_alloc(self, byte_count);
+
+    /* The out-of-bound check above is the rich diagnostic for ordinary
+     * exhaustion, but MEMORY_ALIGN_UP wraps for byte_count near USIZE_MAX and
+     * slips past it; this trailing check keeps the abort contract airtight,
+     * uniform with arena_stack_alloc and arena_pool_alloc. */
+    error_check_message(LOG_METADATA, memory_empty(buffer), "arena_linear_alloc: arena exhausted");
 
     trace_log_pop();
 
@@ -128,7 +130,15 @@ void arena_linear_free(ArenaLinear *const self, void *const buffer) {
 ArenaLinear* arena_linear_new(USize const capacity) {
     trace_log_push(LOG_METADATA);
 
-    error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
+    /* Refusals return nullptr, as the header promises - including capacity 0
+     * and allocation failure (memory_try_alloc, not the aborting memory_alloc,
+     * so a computed capacity degrades into a rejected arena, not a dead
+     * process). arena_init_2 pre-filters 0; direct callers get the same shape. */
+    if (capacity == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     /* The metadata header is rounded up so `data` itself lands on a MEMORY_ALIGNMENT boundary.
      * memory_alloc returns a max-aligned BLOCK, but data is an offset INTO it - and
@@ -143,7 +153,7 @@ ArenaLinear* arena_linear_new(USize const capacity) {
         return nullptr;
     }
 
-    ArenaLinear *const arena = (ArenaLinear*) memory_alloc(header + capacity);
+    ArenaLinear *const arena = (ArenaLinear*) memory_try_alloc(header + capacity);
 
     if (memory_empty(arena)) {
         trace_log_pop();
@@ -154,8 +164,6 @@ ArenaLinear* arena_linear_new(USize const capacity) {
     arena->capacity    = capacity;
     arena->data        = (void*) ((U8*) arena + header);
     arena->size        = 0;
-    arena->_unused_0   = nullptr;
-    arena->_unused_1   = nullptr;
 
     trace_log_pop();
 
@@ -182,7 +190,7 @@ void* arena_linear_try_alloc(ArenaLinear *const self, USize const byte_count) {
     }
 
     USize const old_size    = self->size;
-    self->size              = self->size + aligned;
+    self->size             += aligned;
 
     trace_log_pop();
 

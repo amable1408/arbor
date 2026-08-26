@@ -220,9 +220,8 @@ static Str _file_read_to_str(File *const self) {
 
     String file_buffer = _file_read_to(self);
 
-    // str_init_3 takes ownership of the buffer rather than copying it, and
-    // rejects a zero size - so an empty read has to release the String here or
-    // it is leaked on the one path that cannot hand it over.
+    // An empty read has to release the String here: there is no buffer to hand
+    // over, and the zero-size Str carries nothing that could free it.
     if (string_get_size(&file_buffer) == 0) {
         string_uninit(&file_buffer);
 
@@ -231,9 +230,36 @@ static Str _file_read_to_str(File *const self) {
         return str_init_1();
     }
 
+    /* ADOPT the String's buffer rather than viewing it. str_init_3 builds a VIEW
+     * (str.h's documented contract), so every call used to strand the whole file:
+     * the local String went out of scope still owning the block and the Str never
+     * released it. The claim is transferred explicitly - the Str becomes the owner
+     * and the String's own claim is cleared, so exactly one object frees it. Both
+     * are heap-allocated through the same allocator, so the release pairs. */
+    Str file_str = str_init_3(string_get_data(&file_buffer), string_get_size(&file_buffer));
+
+    file_str.owned    = true;
+    file_buffer.owned = false;
+
     trace_log_pop();
 
-    return str_init_3(string_get_data(&file_buffer), string_get_size(&file_buffer));
+    return file_str;
+}
+
+String file_align_read_to_string(char const *const file_name, U16 const padding) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
+
+    File *file = file_open_try_1(file_name, "r");
+
+    String const file_buffer = _file_align_read_to(file, padding);
+
+    _file_close_try(&file);
+
+    trace_log_pop();
+
+    return (String) file_buffer;
 }
 
 void file_at(File *const self, USize const index, File_Position const position) {
@@ -242,7 +268,7 @@ void file_at(File *const self, USize const index, File_Position const position) 
     error_check_null(LOG_METADATA, "self", (void*) self);
 #ifdef ERROR_CHECK_ENABLED
     USize const file_size = file_get_size(self);
-    
+
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "file_size", file_size, "index > file_size", index > file_size);
 #endif
     /* 64-bit seek: fseek's long offset truncates 'index' for files over 2 GiB. */
@@ -310,7 +336,7 @@ bool file_exists_1(char const *const file_name) {
     struct stat info = DEFAULT_INITIALIZATION;
 
     exists = stat(file_name, &info) == 0 && S_ISREG(info.st_mode);
-    #elif _WIN32
+    #elif defined(_WIN32)
     DWORD dwAttrib = GetFileAttributes((LPCSTR) file_name);
 
     exists = (dwAttrib != INVALID_FILE_ATTRIBUTES && !(dwAttrib & FILE_ATTRIBUTE_DIRECTORY));
@@ -372,6 +398,21 @@ char* file_extension_1(char const *const path) {
     return (char*) (!memory_empty((void*) dot) ? dot : "");
 }
 
+bool file_flush(File *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* fflush is otherwise unreachable in-framework: callers that must know the
+     * bytes reached the OS (an upload endpoint answering 200) had to rely on
+     * fclose, which reports nothing. */
+    bool const flushed = fflush(self) == 0;
+
+    trace_log_pop();
+
+    return flushed;
+}
+
 USize file_get_size(File *const self) {
     trace_log_push(LOG_METADATA);
 
@@ -379,15 +420,22 @@ USize file_get_size(File *const self) {
 
     USize file_size = 0;
 #ifdef __linux__
-    fseek(self, 0, SEEK_END);
+    /* fstat by HANDLE, not fseek/ftell: the seek pair moved the stream position
+     * (rewinding it to 0), so file_at's bound check silently reset the very
+     * position it was about to seek from, and a stat-less error turned ftell's
+     * -1 into a huge USize. This also removes the platform caveat the whole-file
+     * readers used to document. */
+    struct stat file_status = DEFAULT_INITIALIZATION;
 
-    file_size = ftell(self);
-    
-    rewind(self);
-
-#elif _WIN32
+    /* The magnitude check runs BEFORE the narrowing cast: on a 32-bit target
+     * off_t outranges USize, and a >4 GiB file would otherwise wrap to a small
+     * size that sails through FILE_READ_BYTES_MAX. */
+    if (fstat(fileno(self), &file_status) == 0 && file_status.st_size > 0 && (U64) file_status.st_size <= (U64) USIZE_MAX) {
+        file_size = (USize) file_status.st_size;
+    }
+#elif defined(_WIN32)
     HANDLE _handle = (HANDLE) _get_osfhandle(fileno(self));
-    
+
     // Into a LARGE_INTEGER and then assigned, never straight into file_size:
     // GetFileSizeEx always writes 8 bytes, so casting a USize to
     // PLARGE_INTEGER overwrites 4 bytes of stack past it on a 32-bit target.
@@ -580,8 +628,9 @@ File* file_open_wait_1(char const *const file_name, char const *const file_mode,
     do {
         file = fopen(file_name, file_mode);
 
-        if (file == nullptr) {
+        if (memory_empty((void*) file)) {
             attempts += 1;
+
             if (attempts >= 5) {
                 break;
             }
@@ -590,18 +639,18 @@ File* file_open_wait_1(char const *const file_name, char const *const file_mode,
             // sleep takes SECONDS, so every caller waited a thousand times too
             // long - a 30 ms retry became half a minute.
             usleep((useconds_t) ms * 1000);
-            #elif _WIN32
+            #elif defined(_WIN32)
             Sleep(ms);
             #endif
         }
-    } while (file == nullptr);
+    } while (memory_empty((void*) file));
 
     trace_log_pop();
 
     return file;
 }
 
-File* file_open_wait_2(Str *const file_name, char const *const file_mode, U32 const ms) {
+File* file_open_wait_2(Str const *const file_name, char const *const file_mode, U32 const ms) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
@@ -613,7 +662,7 @@ File* file_open_wait_2(Str *const file_name, char const *const file_mode, U32 co
     return file;
 }
 
-File* file_open_wait_3(String *const file_name, char const *const file_mode, U32 const ms) {
+File* file_open_wait_3(String const *const file_name, char const *const file_mode, U32 const ms) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "file_name", (void*) file_name);
@@ -643,9 +692,27 @@ USize file_read_1(File *const self, void *const data, USize const data_size, USi
 void file_read_2(File *const self, Str *const data, USize const data_count) {
     trace_log_push(LOG_METADATA);
 
+    error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    str_set_size(data, file_read_1(self, str_get_data(data), sizeof(char), data_count));
+    /* Bounded by the Str's own space: the count is caller-supplied and fread
+     * honours it literally, so an oversized count wrote past the allocation and
+     * str_set_size then recorded a size the buffer never had. */
+    USize const usable = str_get_size(data);
+    USize const bounded = data_count > usable ? usable : data_count;
+
+    /* Zero the size rather than leaving the PRIOR read's count standing: the
+     * caller's idiom is "read, then test the size", so a stale value reports old
+     * bytes as freshly read. */
+    if (bounded == 0) {
+        str_set_size(data, 0);
+
+        trace_log_pop();
+
+        return;
+    }
+
+    str_set_size(data, file_read_1(self, str_get_data(data), sizeof(char), bounded));
 
     trace_log_pop();
 }
@@ -661,9 +728,29 @@ void file_read_3(File *const self, String *const data) {
 void file_read_4(File *const self, String *const data, USize const data_count) {
     trace_log_push(LOG_METADATA);
 
+    error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    string_set_size(data, file_read_1(self, string_get_data(data), sizeof(char), data_count));
+    /* Bounded by the String's capacity LESS the terminator slot: the count is
+     * caller-supplied and fread honours it literally, so an oversized count wrote
+     * past the allocation and string_set_size then recorded size > capacity. The
+     * reserved byte keeps string_get_data usable as a C string, which is the
+     * invariant every whole-file reader in this module relies on. */
+    USize const capacity = string_get_capacity(data);
+    USize const usable = capacity > CHAR_END_CHARACTER ? capacity - CHAR_END_CHARACTER : 0;
+    USize const bounded = data_count > usable ? usable : data_count;
+
+    /* Zero the size rather than leaving the PRIOR read's count standing (see
+     * file_read_2). */
+    if (bounded == 0) {
+        string_set_size(data, 0);
+
+        trace_log_pop();
+
+        return;
+    }
+
+    string_set_size(data, file_read_1(self, string_get_data(data), sizeof(char), bounded));
 
     trace_log_pop();
 }
@@ -750,22 +837,6 @@ String file_read_to_string(char const *const file_name) {
     trace_log_pop();
 
     return file_buffer;
-}
-
-String file_align_read_to_string(char const *const file_name, U16 const padding) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "file_name", (void*) file_name);
-
-    File *file = file_open_try_1(file_name, "r");
-
-    String const file_buffer = _file_align_read_to(file, padding);
-
-    _file_close_try(&file);
-
-    trace_log_pop();
-
-    return (String) file_buffer;
 }
 
 char* file_read_to_char_wait(char const *const file_name, U32 const ms) {
@@ -902,57 +973,82 @@ bool file_size_3(String const *const file_name, USize *const out) {
     return success;
 }
 
-void file_write_1(File *const self, void *const data, USize const data_size, USize const data_count) {
+USize file_write_1(File *const self, void const *const data, USize const data_size, USize const data_count) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
-    error_check_non_value_uint(LOG_METADATA, "data_count", data_count);
-    
-    fwrite(data, data_size, data_count, self);
+
+    /* Writing an EMPTY buffer is a legal no-op (an empty Str/String forwards a
+     * zero count), not caller error. This return sits ABOVE the buffer check on
+     * purpose: the canonical empty container carries data == nullptr, so a null
+     * check placed first would abort on exactly the case this guard exists for -
+     * the fallback would be dead. A null buffer with a NON-zero count is still a
+     * programming error and still aborts below. */
+    if (data_count == 0) {
+        trace_log_pop();
+
+        return 0;
+    }
+
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* fwrite's count is RETURNED, not discarded: a short write (disk full, quota,
+     * a closed pipe) used to be indistinguishable from success, which is how an
+     * upload endpoint reports a truncated file as saved. */
+    USize const written = fwrite(data, data_size, data_count, self);
 
     trace_log_pop();
+
+    return written;
 }
 
-void file_write_2(File *const self, Str *const data) {
+USize file_write_2(File *const self, Str const *const data) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    file_write_3(self, data, str_get_size(data));
+    USize const written = file_write_3(self, data, str_get_size(data));
 
     trace_log_pop();
+
+    return written;
 }
 
-void file_write_3(File *const self, Str *const data, USize const data_count) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_count", data_count);
-
-    file_write_1(self, str_get_data(data), sizeof(char), data_count);
-
-    trace_log_pop();
-}
-
-void file_write_4(File *const self, String *const data) {
+USize file_write_3(File *const self, Str const *const data, USize const data_count) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    file_write_5(self, data, string_get_size(data));
+    /* An empty container writes nothing and returns 0 (see file_write_1). */
+    USize const written = file_write_1(self, str_get_data(data), sizeof(char), data_count);
 
     trace_log_pop();
+
+    return written;
 }
 
-void file_write_5(File *const self, String *const data, USize const data_count) {
+USize file_write_4(File *const self, String const *const data) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_non_value_uint(LOG_METADATA, "data_count", data_count);
 
-    file_write_1(self, string_get_data(data), sizeof(char), data_count);
+    USize const written = file_write_5(self, data, string_get_size(data));
 
     trace_log_pop();
+
+    return written;
+}
+
+USize file_write_5(File *const self, String const *const data, USize const data_count) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "data", (void*) data);
+
+    /* An empty container writes nothing and returns 0 (see file_write_1). */
+    USize const written = file_write_1(self, string_get_data(data), sizeof(char), data_count);
+
+    trace_log_pop();
+
+    return written;
 }

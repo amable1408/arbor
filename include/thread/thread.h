@@ -26,6 +26,11 @@
  * Error Handling:
  *   - Every function validates its non-nullable pointer arguments first and
  *     returns a Result by value; OS failures are mapped through result_from_os.
+ *   - Argument validation is self-contained: a bare abort() under
+ *     ERROR_CHECK_ENABLED, nothing in release builds. This module sits below
+ *     the diagnostic stack (log's thread-safety lock is a ThreadMutex), so the
+ *     error_check_* helpers would be a circular dependency here — the same
+ *     ruling result.h documents for result_make.
  *
  * Thread Safety:
  *   - Reentrant. Functions operate on caller-owned primitives; the caller is
@@ -41,8 +46,17 @@
  *     OS call cost.
  *
  * Dependencies:
- *   - <stdlib.h>, <error/error.h>, <result.h>; Windows: <process.h>;
+ *   - <stdlib.h>, <result.h> (deliberately nothing higher — thread is a ground
+ *     module; error/tracelog/log all sit above it); Windows: <process.h>;
  *     POSIX: <pthread.h>, <sched.h>, <sys/time.h>, <time.h>, <unistd.h>
+ *   - Under a strict -std=cNN (what every build/linux makefile uses), Linux REQUIRES -D_GNU_SOURCE
+ *     (or any -D_POSIX_C_SOURCE >= 200112L); short of that, thread.c fails to build outright rather
+ *     than degrading. Verified on WSL Debian gcc 14.2: 200112L compiles thread.c clean; 199506L (POSIX.1-1996) and
+ *     -D_XOPEN_SOURCE=500 alone both fail to build it — the latter despite compiling the header in
+ *     isolation, since thread.c's own POSIX barrier calls (lines 130, 193/196, 218) have no build
+ *     path to the header's alternate ThreadBarrier layout (line ~120), which is untested and
+ *     unreachable through this module as shipped. Every build/linux makefile already defines
+ *     -D_GNU_SOURCE, so this is a documented requirement rather than a live break.
  *
  * See thread.c for implementation details.
  */
@@ -52,7 +66,6 @@
 
 #include <stdlib.h>
 
-#include <error/error.h>
 #include <result.h>
 
 #ifdef OS_WINDOWS
@@ -77,6 +90,10 @@ typedef struct {
 #endif
 } Thread;
 
+// Never relock a ThreadMutex the calling thread already holds: the Windows
+// CRITICAL_SECTION is recursive but the POSIX default mutex is not (EBUSY from
+// a trylock, deadlock from a lock), so portable code must treat the mutex as
+// non-recursive. Cross-thread contention behaves identically on both platforms.
 typedef struct {
 #ifdef OS_WINDOWS
     CRITICAL_SECTION native_handle;
@@ -122,7 +139,13 @@ typedef DWORD ThreadId;
 typedef pthread_t ThreadId;
 #endif
 
+// Named Results this module returns, comparable directly with == (all use a
+// 0/1 code field so the value is byte-identical on both platforms).
 #define RESULT_THREAD_BARRIER_SERIAL_CODE result_make(RESULT_CATEGORY_IO, 0, RESULT_FLAG_TRANSIENT)
+/** @def RESULT_THREAD_TIMEOUT_CODE @brief A timed wait elapsed with no signal. */
+#define RESULT_THREAD_TIMEOUT_CODE result_make(RESULT_CATEGORY_SYSTEM, 0, RESULT_FLAG_RETRYABLE | RESULT_FLAG_TRANSIENT)
+/** @def RESULT_THREAD_UNSUPPORTED_CODE @brief The operation does not exist on this platform (code 1 keeps it distinct from the consumed-handle STATE error). */
+#define RESULT_THREAD_UNSUPPORTED_CODE result_make(RESULT_CATEGORY_STATE, 1, RESULT_FLAG_CRITICAL)
 
 /**
  * @brief Thread callback function type
@@ -187,6 +210,8 @@ Result thread_cond_init(ThreadCond *const self);
  * @param self Pointer to condition variable
  * @param mutex Pointer to associated mutex (must be locked)
  * @return Result indicating success or error
+ * @note The rwlock variant is Windows-only (POSIX condition variables can only
+ *       pair with a mutex); on POSIX it returns RESULT_THREAD_UNSUPPORTED_CODE.
  */
 Result thread_cond_mutex_wait(ThreadCond *const self, ThreadMutex *const mutex);
 Result thread_cond_rwlock_wait(ThreadCond *const self, ThreadRWLock *const rwlock);
@@ -196,7 +221,9 @@ Result thread_cond_rwlock_wait(ThreadCond *const self, ThreadRWLock *const rwloc
  * @param self Pointer to condition variable
  * @param mutex Pointer to associated mutex (must be locked)
  * @param ms Timeout in milliseconds
- * @return Result indicating success or error
+ * @return Result indicating success or error; RESULT_THREAD_TIMEOUT_CODE (same
+ *         value on both platforms) when the wait elapsed with no signal
+ * @note The rwlock variant is Windows-only, as with thread_cond_rwlock_wait.
  */
 Result thread_cond_mutex_timedwait(ThreadCond *const self, ThreadMutex *const mutex, ISize const ms);
 Result thread_cond_rwlock_timedwait(ThreadCond *const self, ThreadRWLock *const rwlock, ISize const ms);

@@ -4,7 +4,7 @@
  * See arena_stack.h for API documentation, usage, and error handling notes.
  */
 
-#include <util/arena/arena_stack.h>
+#include <arena/arena_stack.h>
 
 /*
  * Memory Layout for Stack Arena Allocator
@@ -53,8 +53,6 @@ struct ArenaStack {
     USize   capacity;
     void    *data;
     USize   size;
-    void    *_unused_0;
-    void    *_unused_1;
 };
 
 /*==============================================================================
@@ -68,6 +66,11 @@ void* arena_stack_alloc(ArenaStack *const self, USize const byte_count) {
     error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
 
     void *const buffer = arena_stack_try_alloc(self, byte_count);
+
+    /* allocate treats exhaustion as a programmer error and aborts (the
+     * arena.h/allocator.h contract, matching arena_linear_alloc); try_alloc is
+     * the recoverable path for input-derived sizes. */
+    error_check_message(LOG_METADATA, memory_empty(buffer), "arena_stack_alloc: arena exhausted");
 
     trace_log_pop();
 
@@ -157,7 +160,13 @@ void arena_stack_free(ArenaStack *const self, void *const buffer) {
 ArenaStack* arena_stack_new(USize const capacity) {
     trace_log_push(LOG_METADATA);
 
-    error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
+    /* Refusals return nullptr, as the header promises - including capacity 0
+     * and allocation failure (memory_try_alloc, not the aborting memory_alloc). */
+    if (capacity == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     /* Same reason as arena_linear_new: memory_alloc returns a max-aligned BLOCK, but `data` is an
      * offset into it, and sizeof(ArenaStack) is not a multiple of the alignment. */
@@ -169,7 +178,7 @@ ArenaStack* arena_stack_new(USize const capacity) {
         return nullptr;
     }
 
-    ArenaStack *const stack = (ArenaStack*) memory_alloc(metadata + capacity);
+    ArenaStack *const stack = (ArenaStack*) memory_try_alloc(metadata + capacity);
 
     if (memory_empty(stack)) {
         trace_log_pop();
@@ -180,8 +189,6 @@ ArenaStack* arena_stack_new(USize const capacity) {
     stack->capacity = capacity;
     stack->data = (void*) ((U8*) stack + metadata);
     stack->size = 0;
-    stack->_unused_0 = nullptr;
-    stack->_unused_1 = nullptr;
 
     trace_log_pop();
 

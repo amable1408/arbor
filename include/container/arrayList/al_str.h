@@ -2,11 +2,11 @@
  * al_str.h - Dynamic array list of Str* for the C Libraries Framework
  *
  * Features:
- *   - Dynamic, growable array of Str pointers
+ *   - Dynamic, growable array of Str values
  *   - Arena or heap allocation support
  *   - Add, remove, access, and manage Str* elements efficiently
  *
- * Usage Example:
+ * Usage Examples:
  *   @code
  *   AL_Str list = al_str_init_1();
  *   al_str_add_last(&list, &some_str);
@@ -15,16 +15,37 @@
  *   @endcode
  *
  * Error Handling:
- *   All functions check for null pointers and invalid arguments. If invalid, the function returns early and logs an error.
+ *   Contract violations - a null self, an index past the size - go through
+ *   error_check_*, which LOGS AND ABORTS the process. It does not return early:
+ *   these are programming errors, not runtime conditions, and the old wording
+ *   here promised a recovery that has never existed.
+ *
+ *   Conditions that depend on a VALUE rather than on a broken contract are
+ *   refused instead, and never abort:
+ *     - an allocator that declines (a refused arena, or a capacity whose byte
+ *       size would wrap) leaves the list unchanged, and add() declines with it;
+ *     - back() and front() answer nullptr on an empty list;
+ *     - a stored nullptr element is a legal value, skipped on release.
  *
  * Thread Safety:
  *   Not thread-safe. Caller must synchronize if used from multiple threads.
  *
+ * Memory Management:
+ *   - The list owns its Str elements. add stores a copy of the value, remove and uninit
+ *     release the element's buffer before the slot is reused, and uninit also releases the
+ *     backing array. Arena-backed lists are freed by releasing the arena.
+ *
+ * Performance Characteristics:
+ *   - Amortized O(1) append; O(n) insert/remove at an arbitrary index; O(1) indexed access.
+ *
+ * Dependencies:
+ *   - <container/str/str.h>
+ *
  * See al_str.c for implementation details.
  */
 
-#ifndef CONTAINER_ARRAYLINKEDLIST_STR_H
-#define CONTAINER_ARRAYLINKEDLIST_STR_H
+#ifndef CONTAINER_ARRAYLIST_STR_H
+#define CONTAINER_ARRAYLIST_STR_H
 
 #include <container/str/str.h>
 
@@ -36,7 +57,7 @@ typedef struct {
     Arena   *allocator; /**< Arena allocator pointer (if used) */
 #endif // ARENA_IMPLEMENTATION
     USize   capacity;   /**< Allocated capacity */
-    Str* data;       /**< Array of Str pointers */
+    Str     *data;      /**< Array of Str values */
     USize   size;       /**< Number of elements */
 } AL_Str;
 
@@ -53,6 +74,10 @@ AL_Str al_str_alloc_init_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Initialized AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Str al_str_alloc_init_2(USize const capacity, Arena *allocator);
 
@@ -62,6 +87,15 @@ AL_Str al_str_alloc_init_2(USize const capacity, Arena *allocator);
  * @param data_size Number of elements.
  * @param allocator Arena pointer.
  * @return Initialized AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Str al_str_alloc_init_3(Str *const data, USize const data_size, Arena *allocator);
 
@@ -77,6 +111,10 @@ AL_Str* al_str_alloc_new_1(Arena *allocator);
  * @param capacity Initial capacity.
  * @param allocator Arena pointer.
  * @return Pointer to new AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Str* al_str_alloc_new_2(USize const capacity, Arena *allocator);
 
@@ -95,6 +133,16 @@ AL_Str* al_str_alloc_new_3(Str *const data, USize const data_size, Arena *alloca
  * @param self Pointer to AL_Str.
  * @param data Pointer to Str.
  * @param index Index to insert at.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
+ * @note `data` is a POINTER here, not a value: passing nullptr is legal and
+ *         stores a default-initialized element rather than refusing. That is how
+ *         a caller reserves a slot to fill in later; it is not an error path, and
+ *         it is why remove/clear skip an empty slot instead of releasing it.
  */
 void al_str_add(AL_Str *const self, Str *const data, USize const index);
 
@@ -102,6 +150,16 @@ void al_str_add(AL_Str *const self, Str *const data, USize const index);
  * @brief Add a Str pointer at the beginning.
  * @param self Pointer to AL_Str.
  * @param data Pointer to Str.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
+ * @note `data` is a POINTER here, not a value: passing nullptr is legal and
+ *         stores a default-initialized element rather than refusing. That is how
+ *         a caller reserves a slot to fill in later; it is not an error path, and
+ *         it is why remove/clear skip an empty slot instead of releasing it.
  */
 void al_str_add_first(AL_Str *const self, Str *const data);
 
@@ -109,6 +167,15 @@ void al_str_add_first(AL_Str *const self, Str *const data);
  * @brief Add a Str pointer at the end.
  * @param self Pointer to AL_Str.
  * @param data Pointer to Str.
+ * @note Declines silently when the allocator refuses the growth (a refused
+ *         arena, or a capacity whose byte size would wrap). The list is left
+ *         unchanged, so a caller that must know checks the size afterwards.
+ *         Where the element type owns memory of its own, that ownership
+ *         transfers to this list and is released by remove/clear/uninit.
+ * @note `data` is a POINTER here, not a value: passing nullptr is legal and
+ *         stores a default-initialized element rather than refusing. That is how
+ *         a caller reserves a slot to fill in later; it is not an error path, and
+ *         it is why remove/clear skip an empty slot instead of releasing it.
  */
 void al_str_add_last(AL_Str *const self, Str *const data);
 
@@ -117,6 +184,9 @@ void al_str_add_last(AL_Str *const self, Str *const data);
  * @param self Pointer to AL_Str.
  * @param index Index to access.
  * @return Pointer to Str at index.
+ * @note Bounded by size, not capacity. The slots a clear() leaves inside the
+ *         retained capacity are out of contract - reading one is a caller error,
+ *         not a way to inspect a released element.
  */
 Str* al_str_at(AL_Str const *const self, USize const index);
 
@@ -124,6 +194,8 @@ Str* al_str_at(AL_Str const *const self, USize const index);
  * @brief Get the last Str pointer in the list.
  * @param self Pointer to AL_Str.
  * @return Pointer to last Str.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 Str* al_str_back(AL_Str const *const self);
 
@@ -146,13 +218,15 @@ bool al_str_empty(AL_Str const *const self);
  * @brief Get the first Str pointer in the list.
  * @param self Pointer to AL_Str.
  * @return Pointer to first Str.
+ * @note Answers nullptr on an empty list rather than aborting: emptiness is a
+ *         data question, not a broken contract.
  */
 Str* al_str_front(AL_Str const *const self);
 
 /**
- * @brief Get the capacity pointer.
+ * @brief Get the element capacity.
  * @param self Pointer to AL_Str.
- * @return Pointer to capacity value.
+ * @return The number of elements the list can hold before it must grow.
  */
 USize al_str_get_capacity(AL_Str const *const self);
 
@@ -164,9 +238,9 @@ USize al_str_get_capacity(AL_Str const *const self);
 Str* al_str_get_data(AL_Str const *const self);
 
 /**
- * @brief Get the size pointer.
+ * @brief Get the element count.
  * @param self Pointer to AL_Str.
- * @return Pointer to size value.
+ * @return The number of elements currently stored.
  */
 USize al_str_get_size(AL_Str const *const self);
 
@@ -180,6 +254,10 @@ AL_Str al_str_init_1(void);
  * @brief Initialize array list with capacity.
  * @param capacity Initial capacity.
  * @return Initialized AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Str al_str_init_2(USize const capacity);
 
@@ -188,6 +266,15 @@ AL_Str al_str_init_2(USize const capacity);
  * @param data Array of Str pointers.
  * @param data_size Number of elements.
  * @return Initialized AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Str al_str_init_3(Str *const data, USize const data_size);
 
@@ -201,6 +288,10 @@ AL_Str* al_str_new_1(void);
  * @brief Allocate a new AL_Str with capacity on the heap.
  * @param capacity Initial capacity.
  * @return Pointer to new AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 AL_Str* al_str_new_2(USize const capacity);
 
@@ -211,12 +302,6 @@ AL_Str* al_str_new_2(USize const capacity);
  * @return Pointer to new AL_Str.
  */
 AL_Str* al_str_new_3(Str *const data, USize const data_size);
-
-/**
- * @brief Release all memory and reset the list.
- * @param self Pointer to AL_Str.
- */
-void al_str_uninit(AL_Str *const self);
 
 /**
  * @brief Remove the Str pointer at the specified index.
@@ -241,6 +326,10 @@ void al_str_remove_last(AL_Str *const self);
  * @brief Reserve capacity for the list.
  * @param self Pointer to AL_Str.
  * @param capacity New capacity.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
  */
 void al_str_reserve(AL_Str *const self, USize const capacity);
 
@@ -250,4 +339,13 @@ void al_str_reserve(AL_Str *const self, USize const capacity);
  */
 void al_str_shrink(AL_Str *const self);
 
-#endif // CONTAINER_ARRAYLINKEDLIST_STR_H
+/**
+ * @brief Release all memory and reset the list.
+ * @param self Pointer to AL_Str.
+ * @note Idempotent in every build. The freed pointer is cleared unconditionally
+ *         rather than under MEMORY_NON_DANGLING_POINTER, so a second uninit cannot
+ *         hand a released block back to the allocator.
+ */
+void al_str_uninit(AL_Str *const self);
+
+#endif // CONTAINER_ARRAYLIST_STR_H

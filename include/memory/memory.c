@@ -4,7 +4,7 @@
  * See memory.h for API documentation, usage, and error handling notes.
  */
 
-#include <util/memory/memory.h>
+#include <memory/memory.h>
 
 /*==============================================================================
  * MARK: - API
@@ -39,7 +39,15 @@ void memory_copy_1(void *const dst, void const *const src, USize const src_size)
 
     error_check_null(LOG_METADATA, "dst", (void*) dst);
     error_check_null(LOG_METADATA, "src", (void*) src);
-    error_check_non_value_uint(LOG_METADATA, "src_size", src_size);
+
+    /* A zero-length copy is a legal no-op (the framework's empty-value policy:
+     * only capacity/allocation sizes are illegal at 0). Aborting here forced
+     * callers forwarding input-derived lengths to carry their own guards. */
+    if (src_size == 0) {
+        trace_log_pop();
+
+        return;
+    }
 
     memcpy(dst, src, src_size);
 
@@ -51,9 +59,17 @@ void memory_copy_2(void *const dst, USize const dst_size, void const *const src,
 
     error_check_null(LOG_METADATA, "dst", (void*) dst);
     error_check_null(LOG_METADATA, "src", (void*) src);
-    error_check_non_value_uint(LOG_METADATA, "dst_size", dst_size);
-    error_check_non_value_uint(LOG_METADATA, "src_size", src_size);
     error_check_out_of_bound_uint(LOG_METADATA, "dst_size", dst_size, "src_size", src_size, "dst_size < src_size", dst_size < src_size);
+
+    /* Zero-length: legal no-op (see memory_copy_1). Overflowing copy: REFUSED
+     * unconditionally - the error check above is the loud diagnostic in
+     * checked builds, but the bound must hold in release builds too, or the
+     * "safe copy" is only safe by build flag. */
+    if (src_size == 0 || dst_size < src_size) {
+        trace_log_pop();
+
+        return;
+    }
 
     memcpy(dst, src, src_size);
 
@@ -124,8 +140,21 @@ void* memory_realloc(void const *const data, USize const old_byte_count, USize c
 
     error_check_non_value_uint(LOG_METADATA, "byte_count", byte_count);
 
+    /* realloc(ptr, 0) is outright UB in C23 (7.24.3.7; implementation-defined
+     * before). The checked build aborts above; this keeps the unchecked build
+     * refusing instead of reaching the UB, and makes both branches agree. */
+    if (byte_count == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
     if (data == nullptr) {
-        void const *const buffer = (void const*) memory_alloc(byte_count);
+        /* The recovering allocator, deliberately: this branch is the grow-from-
+         * empty first iteration of the exact loop memory_realloc exists for, and
+         * the documented contract is nullptr-on-failure on EVERY path - an abort
+         * here made the same call recover or die based on the pointer's history. */
+        void const *const buffer = (void const*) memory_try_alloc(byte_count);
 
         trace_log_pop();
 

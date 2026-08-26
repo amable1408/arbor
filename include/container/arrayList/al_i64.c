@@ -1,7 +1,11 @@
 #include <container/arrayList/al_i64.h>
 
 #define _AL_I64_GROWTH_FACTOR 2
-//---------------------------------------------------------------------
+
+/*==============================================================================
+ * MARK: - Internal
+ *============================================================================*/
+
 #ifdef ARENA_IMPLEMENTATION
 static AL_I64 _al_i64_init(Arena *allocator)
 #else
@@ -9,20 +13,24 @@ static AL_I64 _al_i64_init(void)
 #endif // ARENA_IMPLEMENTATION
 {
     AL_I64 al_i64 = DEFAULT_INITIALIZATION;
-    
+
 #ifdef ARENA_IMPLEMENTATION
-    if (allocator != nullptr) {
+    if (!memory_empty((void*) allocator)) {
         al_i64.allocator = allocator;
     }
 #endif // ARENA_IMPLEMENTATION
 
     return al_i64;
 }
-//---------------------------------------------------------------------
+
+/*==============================================================================
+ * MARK: - Arena Constructors
+ *============================================================================*/
+
 #ifdef ARENA_IMPLEMENTATION
 AL_I64 al_i64_alloc_init_1(Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
     AL_I64 al_i64 = _al_i64_init(allocator);
@@ -34,14 +42,35 @@ AL_I64 al_i64_alloc_init_1(Arena *allocator) {
 
 AL_I64 al_i64_alloc_init_2(USize const capacity, Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     AL_I64 al_i64 = al_i64_alloc_init_1(allocator);
 
     al_i64.capacity = capacity;
 
+    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
+     * the borrow below returns a tiny block while the stored capacity stays
+     * enormous. reserve refused this already; the constructors did not, and
+     * the header note asserted a check that only existed there. */
+    if (al_i64.capacity > USIZE_MAX / sizeof(I64)) {
+        al_i64.capacity = 0;
+
+        trace_log_pop();
+
+        return al_i64;
+    }
+
     al_i64.data = (I64*) allocator_borrow(sizeof(I64) * al_i64.capacity, allocator);
+
+    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data is what defeated add()'s refused-reserve re-read - it compares
+     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
+     * capacity is what makes that re-read, shrink, at() and the init_3 copy
+     * guard all degrade correctly. */
+    if (memory_empty((void*) al_i64.data)) {
+        al_i64.capacity = 0;
+    }
 
     trace_log_pop();
 
@@ -50,13 +79,13 @@ AL_I64 al_i64_alloc_init_2(USize const capacity, Arena *allocator) {
 
 AL_I64 al_i64_alloc_init_3(I64 *const data, USize const data_size, Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     AL_I64 al_i64 = al_i64_alloc_init_2(data_size, allocator);
 
-    for (USize i = 0; i < al_i64.capacity; ++i) {
+    for (USize i = 0; i < al_i64.capacity; i += 1) {
         al_i64.data[i] = data[i];
 
         al_i64.size += 1;
@@ -69,24 +98,42 @@ AL_I64 al_i64_alloc_init_3(I64 *const data, USize const data_size, Arena *alloca
 
 AL_I64* al_i64_alloc_new_1(Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
-    
+
     AL_I64 *const al_i64 = (AL_I64*) allocator_borrow(sizeof(AL_I64), allocator);
+
+    /* The STRUCT borrow, not the element buffer: a refused arena returns null
+     * here and this wrote a whole struct through it. The constructors were
+     * taught to survive a refused arena this round and this frame was missed,
+     * so the module header's blanket "a refused arena leaves the list
+     * unchanged" promise was false for the whole alloc_new_* trio. */
+    if (memory_empty((void*) al_i64)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     *al_i64 = al_i64_alloc_init_1(allocator);
 
     trace_log_pop();
-    
+
     return al_i64;
 }
 
 AL_I64* al_i64_alloc_new_2(USize const capacity, Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     AL_I64 *const al_i64 = al_i64_alloc_new_1(allocator);
+
+    /* alloc_new_1 now answers null on a refused arena. */
+    if (memory_empty((void*) al_i64)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     *al_i64 = al_i64_alloc_init_2(capacity, allocator);
 
@@ -97,11 +144,18 @@ AL_I64* al_i64_alloc_new_2(USize const capacity, Arena *allocator) {
 
 AL_I64* al_i64_alloc_new_3(I64 *const data, USize const data_size, Arena *allocator) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     AL_I64 *const al_i64 = al_i64_alloc_new_1(allocator);
+
+    /* alloc_new_1 now answers null on a refused arena. */
+    if (memory_empty((void*) al_i64)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     *al_i64 = al_i64_alloc_init_3(data, data_size, allocator);
 
@@ -110,20 +164,34 @@ AL_I64* al_i64_alloc_new_3(I64 *const data, USize const data_size, Arena *alloca
     return al_i64;
 }
 #endif // ARENA_IMPLEMENTATION
-//---------------------------------------------------------------------
+
+/*==============================================================================
+ * MARK: - Element Access
+ *============================================================================*/
+
 void al_i64_add(AL_I64 *const self, I64 const data, USize const index) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index > self->size", index > self->size);
 
     if (self->size == self->capacity) {
         if (self->capacity == 0) {
-            al_i64_reserve(self, math_round_f(1 * _AL_I64_GROWTH_FACTOR));
+            al_i64_reserve(self, _AL_I64_GROWTH_FACTOR);
         }
         else {
-            al_i64_reserve(self, math_round_f(self->capacity * _AL_I64_GROWTH_FACTOR));
+            al_i64_reserve(self, self->capacity > USIZE_MAX / _AL_I64_GROWTH_FACTOR ? USIZE_MAX : self->capacity * _AL_I64_GROWTH_FACTOR);
         }
+    }
+
+    /* reserve REFUSES a refused arena and a wrapping byte size, and reports it
+     * by leaving capacity alone. Without this re-read the place below wrote at
+     * self->data[size] with size == capacity - through null for a list that
+     * never allocated, one past the end otherwise. */
+    if (self->size == self->capacity) {
+        trace_log_pop();
+
+        return;
     }
 
     // Shift [index, size) right by one, then place; when index == size the loop is a
@@ -141,7 +209,7 @@ void al_i64_add(AL_I64 *const self, I64 const data, USize const index) {
 
 void al_i64_add_first(AL_I64 *const self, I64 const data) {
     trace_log_push(LOG_METADATA);
-    
+
     al_i64_add(self, data, 0);
 
     trace_log_pop();
@@ -149,7 +217,7 @@ void al_i64_add_first(AL_I64 *const self, I64 const data) {
 
 void al_i64_add_last(AL_I64 *const self, I64 const data) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
     al_i64_add(self, data, self->size);
@@ -159,9 +227,9 @@ void al_i64_add_last(AL_I64 *const self, I64 const data) {
 
 I64* al_i64_at(AL_I64 const *const self, USize const index) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->capacity", self->capacity, "index >= self->capacity", index >= self->capacity);
+    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
     trace_log_pop();
 
@@ -170,8 +238,18 @@ I64* al_i64_at(AL_I64 const *const self, USize const index) {
 
 I64* al_i64_back(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* An empty list has no last element, and `self->size - 1` underflowed to
+     * USIZE_MAX and formed a wild address the caller then dereferenced. Refuse
+     * by returning null - the emptiness is a data question, not a broken
+     * contract, so it must not abort. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     trace_log_pop();
 
@@ -180,11 +258,11 @@ I64* al_i64_back(AL_I64 const *const self) {
 
 void al_i64_clear(AL_I64 *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
-    for (USize i = 0; i < self->size; ++i) {
-        self->data[i] = 0.0;
+    for (USize i = 0; i < self->size; i += 1) {
+        self->data[i] = 0;
     }
 
     self->size = 0;
@@ -194,11 +272,11 @@ void al_i64_clear(AL_I64 *const self) {
 
 void al_i64_delete(AL_I64 **const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "*self", (void*) *self);
 
-    if ((*self)->data != nullptr) {
+    if (!memory_empty((void*) (*self)->data)) {
 #ifdef ARENA_IMPLEMENTATION
         allocator_release((void*) (*self)->data, (*self)->allocator);
 #else
@@ -222,7 +300,7 @@ void al_i64_delete(AL_I64 **const self) {
 
 bool al_i64_empty(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
     trace_log_pop();
@@ -232,8 +310,18 @@ bool al_i64_empty(AL_I64 const *const self) {
 
 I64* al_i64_front(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* An empty list has no first element, and an unallocated one has no buffer
+     * to take an address inside. Refuse
+     * by returning null - the emptiness is a data question, not a broken
+     * contract, so it must not abort. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     trace_log_pop();
 
@@ -242,7 +330,7 @@ I64* al_i64_front(AL_I64 const *const self) {
 
 USize al_i64_get_capacity(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
     trace_log_pop();
@@ -252,7 +340,7 @@ USize al_i64_get_capacity(AL_I64 const *const self) {
 
 I64* al_i64_get_data(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
     trace_log_pop();
@@ -262,13 +350,17 @@ I64* al_i64_get_data(AL_I64 const *const self) {
 
 USize al_i64_get_size(AL_I64 const *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
     trace_log_pop();
 
     return self->size;
 }
+
+/*==============================================================================
+ * MARK: - Heap Constructors
+ *============================================================================*/
 
 AL_I64 al_i64_init_1(void) {
 #ifdef ARENA_IMPLEMENTATION
@@ -280,17 +372,39 @@ AL_I64 al_i64_init_1(void) {
 
 AL_I64 al_i64_init_2(USize const capacity) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     AL_I64 al_i64 = al_i64_init_1();
 
     al_i64.capacity = capacity;
+
+    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
+     * the borrow below returns a tiny block while the stored capacity stays
+     * enormous. reserve refused this already; the constructors did not, and
+     * the header note asserted a check that only existed there. */
+    if (al_i64.capacity > USIZE_MAX / sizeof(I64)) {
+        al_i64.capacity = 0;
+
+        trace_log_pop();
+
+        return al_i64;
+    }
+
 #ifdef ARENA_IMPLEMENTATION
     al_i64.data = (I64*) allocator_borrow(sizeof(I64) * al_i64.capacity, nullptr);
 #else
     al_i64.data = (I64*) allocator_borrow(sizeof(I64) * al_i64.capacity);
 #endif // ARENA_IMPLEMENTATION
+
+    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data is what defeated add()'s refused-reserve re-read - it compares
+     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
+     * capacity is what makes that re-read, shrink, at() and the init_3 copy
+     * guard all degrade correctly. */
+    if (memory_empty((void*) al_i64.data)) {
+        al_i64.capacity = 0;
+    }
 
     trace_log_pop();
 
@@ -299,13 +413,13 @@ AL_I64 al_i64_init_2(USize const capacity) {
 
 AL_I64 al_i64_init_3(I64 *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
     AL_I64 al_i64 = al_i64_init_2(data_size);
 
-    for (USize i = 0; i < al_i64.capacity; ++i) {
+    for (USize i = 0; i < al_i64.capacity; i += 1) {
         al_i64.data[i] = data[i];
 
         al_i64.size += 1;
@@ -318,7 +432,7 @@ AL_I64 al_i64_init_3(I64 *const data, USize const data_size) {
 
 AL_I64* al_i64_new_1(void) {
     trace_log_push(LOG_METADATA);
-    
+
 #ifdef ARENA_IMPLEMENTATION
     AL_I64 *const al_i64 = (AL_I64*) allocator_borrow(sizeof(AL_I64), nullptr);
 #else
@@ -328,13 +442,13 @@ AL_I64* al_i64_new_1(void) {
     *al_i64 = al_i64_init_1();
 
     trace_log_pop();
-    
+
     return al_i64;
 }
 
 AL_I64* al_i64_new_2(USize const capacity) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     AL_I64 *const al_i64 = al_i64_new_1();
@@ -348,7 +462,7 @@ AL_I64* al_i64_new_2(USize const capacity) {
 
 AL_I64* al_i64_new_3(I64 *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "data_size", data_size);
 
@@ -361,41 +475,23 @@ AL_I64* al_i64_new_3(I64 *const data, USize const data_size) {
     return al_i64;
 }
 
-void al_i64_uninit(AL_I64 *const self) {
-    trace_log_push(LOG_METADATA);
-    
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    
-    al_i64_clear(self);
-    
-#ifdef ARENA_IMPLEMENTATION
-    allocator_release((void*) self->data, self->allocator);
-#else
-    allocator_release((void*) self->data);
-#endif // ARENA_IMPLEMENTATION
-    
-#ifdef MEMORY_NON_DANGLING_POINTER
-    self->data = nullptr;
-#endif // MEMORY_NON_DANGLING_POINTER
-
-    self->capacity = 0;
-
-    trace_log_pop();
-}
+/*==============================================================================
+ * MARK: - Removal and Capacity
+ *============================================================================*/
 
 void al_i64_remove(AL_I64 *const self, USize const index) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
     if (index < self->size - 1) {
-        for (USize i = index; i < self->size - 1; ++i) {
+        for (USize i = index; i < self->size - 1; i += 1) {
             self->data[i] = self->data[i + 1];
         }
     }
-    
-    self->data[self->size - 1] = 0.0f;
+
+    self->data[self->size - 1] = 0;
 
     self->size -= 1;
 
@@ -404,7 +500,16 @@ void al_i64_remove(AL_I64 *const self, USize const index) {
 
 void al_i64_remove_first(AL_I64 *const self) {
     trace_log_push(LOG_METADATA);
-    
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* An empty list has nothing to remove; remove() would abort on the bound. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return;
+    }
+
     al_i64_remove(self, 0);
 
     trace_log_pop();
@@ -412,7 +517,19 @@ void al_i64_remove_first(AL_I64 *const self) {
 
 void al_i64_remove_last(AL_I64 *const self) {
     trace_log_push(LOG_METADATA);
-    
+
+    /* self->size is read in the ARGUMENT below, so it is dereferenced before
+     * remove's own error_check_null can run - a null self segfaulted instead of
+     * producing the diagnostic. On an empty list the subtraction also wrapped to
+     * USIZE_MAX and aborted with a bounds message about a nonsense index. */
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return;
+    }
+
     al_i64_remove(self, self->size - 1);
 
     trace_log_pop();
@@ -420,14 +537,26 @@ void al_i64_remove_last(AL_I64 *const self) {
 
 void al_i64_reserve(AL_I64 *const self, USize const capacity) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     if (capacity > self->capacity) {
+        USize const capacity_before = self->capacity;
         I64 *const buffer = self->data;
 
         self->capacity = capacity;
+
+        /* The byte size is a bare multiply: a large capacity wraps it, so the
+         * borrow returns a tiny block while the stored capacity stays enormous
+         * and every later write lands past it. Refuse instead. */
+        if (self->capacity > USIZE_MAX / sizeof(I64)) {
+            self->capacity = capacity_before;
+
+            trace_log_pop();
+
+            return;
+        }
 
 #ifdef ARENA_IMPLEMENTATION
         self->data = (I64*) allocator_borrow(sizeof(I64) * self->capacity, self->allocator);
@@ -435,11 +564,23 @@ void al_i64_reserve(AL_I64 *const self, USize const capacity) {
         self->data = (I64*) allocator_borrow(sizeof(I64) * self->capacity);
 #endif // ARENA_IMPLEMENTATION
 
-        for (USize i = 0; i < self->size; ++i) {
+        /* Null only from a REFUSED arena (allocator_borrow's documented graceful
+         * path). Put the old buffer back and refuse the growth rather than
+         * writing through null on the very next line. */
+        if (memory_empty((void*) self->data)) {
+            self->data = buffer;
+            self->capacity = capacity_before;
+
+            trace_log_pop();
+
+            return;
+        }
+
+        for (USize i = 0; i < self->size; i += 1) {
             self->data[i] = buffer[i];
         }
 
-        if (buffer != nullptr) {
+        if (!memory_empty((void*) buffer)) {
 #ifdef ARENA_IMPLEMENTATION
             allocator_release((void*) buffer, self->allocator);
 #else
@@ -453,13 +594,47 @@ void al_i64_reserve(AL_I64 *const self, USize const capacity) {
 
 void al_i64_shrink(AL_I64 *const self) {
     trace_log_push(LOG_METADATA);
-    
+
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    /* An empty list releases and resets instead of borrowing zero bytes:
+     * memory_alloc aborts on a zero byte count, so `init_2(n); shrink();`
+     * - a pure public sequence - killed the process. */
+    if (self->size == 0) {
+#ifdef ARENA_IMPLEMENTATION
+        allocator_release((void*) self->data, self->allocator);
+#else
+        allocator_release((void*) self->data);
+#endif // ARENA_IMPLEMENTATION
+
+        /* Load-bearing, like uninit's: without it a second shrink on the same
+         * empty list hands the already-released buffer back to the allocator.
+         * Not hygiene, so it stays unconditional (style_guidelines.md, Dangling
+         * Pointer Guards, load-bearing-nulls exception). */
+        self->data = nullptr;
+        self->capacity = 0;
+
+        trace_log_pop();
+
+        return;
+    }
+
     if (self->size < self->capacity) {
+        USize const capacity_before = self->capacity;
         I64 *const buffer = self->data;
 
         self->capacity = self->size;
+
+        /* The byte size is a bare multiply: a large capacity wraps it, so the
+         * borrow returns a tiny block while the stored capacity stays enormous
+         * and every later write lands past it. Refuse instead. */
+        if (self->capacity > USIZE_MAX / sizeof(I64)) {
+            self->capacity = capacity_before;
+
+            trace_log_pop();
+
+            return;
+        }
 
 #ifdef ARENA_IMPLEMENTATION
         self->data = (I64*) allocator_borrow(sizeof(I64) * self->capacity, self->allocator);
@@ -467,7 +642,19 @@ void al_i64_shrink(AL_I64 *const self) {
         self->data = (I64*) allocator_borrow(sizeof(I64) * self->capacity);
 #endif // ARENA_IMPLEMENTATION
 
-        for (USize i = 0; i < self->capacity; ++i) {
+        /* Null only from a REFUSED arena (allocator_borrow's documented graceful
+         * path). Put the old buffer back and refuse the growth rather than
+         * writing through null on the very next line. */
+        if (memory_empty((void*) self->data)) {
+            self->data = buffer;
+            self->capacity = capacity_before;
+
+            trace_log_pop();
+
+            return;
+        }
+
+        for (USize i = 0; i < self->capacity; i += 1) {
             self->data[i] = buffer[i];
         }
 
@@ -477,6 +664,29 @@ void al_i64_shrink(AL_I64 *const self) {
         allocator_release((void*) buffer);
 #endif // ARENA_IMPLEMENTATION
     }
+
+    trace_log_pop();
+}
+
+void al_i64_uninit(AL_I64 *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    al_i64_clear(self);
+
+#ifdef ARENA_IMPLEMENTATION
+    allocator_release((void*) self->data, self->allocator);
+#else
+    allocator_release((void*) self->data);
+#endif // ARENA_IMPLEMENTATION
+
+    /* Unconditional, not gated on MEMORY_NON_DANGLING_POINTER: leaving the freed
+     * pointer in place made a second uninit hand it back to the allocator, so
+     * whether uninit was idempotent depended on a build flag. */
+    self->data = nullptr;
+
+    self->capacity = 0;
 
     trace_log_pop();
 }

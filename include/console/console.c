@@ -110,6 +110,8 @@ void console_restore_all(void) {
 
     console_paste_disable();
     console_mouse_disable();
+    console_focus_disable();
+    console_keyboard_enhance_disable();
     console_raw_mode_leave();
     console_cursor_show();
     console_alt_screen_leave();

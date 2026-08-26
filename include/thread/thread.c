@@ -17,8 +17,10 @@
  *   @endcode
  *
  * Error Handling:
- *   All functions check for null pointers and invalid arguments. If invalid, the
- *   function returns early and logs an error.
+ *   All functions check their non-nullable pointer arguments first. The checks
+ *   are self-contained (_thread_check_null below): a bare abort() under
+ *   ERROR_CHECK_ENABLED, nothing in release builds — this module sits below the
+ *   diagnostic stack, so the error_check_* helpers would be circular here.
  *
  * Thread Safety:
  *   Thread-safe. Functions operate on caller-owned data structures and use the
@@ -28,6 +30,21 @@
  */
 
 #include <thread/thread.h>
+
+// Self-contained null guard: a bare abort() under ERROR_CHECK_ENABLED, nothing
+// in release builds. This module sits below the diagnostic stack (log's
+// thread-safety lock is a ThreadMutex from here), so the error_check_* helpers
+// would be a circular dependency - the same ruling result.h documents for
+// result_make's own checks.
+static void _thread_check_null(void const *const pointer) {
+#ifdef ERROR_CHECK_ENABLED
+    if (pointer == nullptr) {
+        abort();
+    }
+#else
+    (void) pointer;
+#endif
+}
 
 // Per-thread argument record handed to the platform thread-create call; the
 // started thread owns it and frees it inside the wrapper below.
@@ -46,9 +63,10 @@ typedef struct {
 
         free(args);
 
-        // Local edit (standalone arbor bundle): two-step cast (void* -> USize -> DWORD)
-        // silences -Wpointer-to-int-cast on Win64; thread exit codes are 32-bit by contract.
-        return (DWORD) (USize) cb(arg);
+        // The join contract is an I32 exit code (thread_exit's value); a
+        // pointer-sized callback return deliberately truncates to its low 32
+        // bits here, matching the POSIX branch's (ISize) narrowing in reverse.
+        return (DWORD) (U32) (USize) cb(arg);
     }
 
     static U32 _ms_to_timeout(ISize const ms) {
@@ -104,7 +122,7 @@ typedef struct {
  *============================================================================*/
 
 Result thread_barrier_init(ThreadBarrier *const self, USize const count) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (count == 0) {
@@ -129,8 +147,10 @@ Result thread_barrier_init(ThreadBarrier *const self, USize const count) {
     self->native_handle.size       = 0;
     self->native_handle.generation = 0;
 #else
-    if (pthread_barrier_init(&self->native_handle, nullptr, count)) {
-        return result_from_os();
+    I32 const error_code = pthread_barrier_init(&self->native_handle, nullptr, count);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -138,7 +158,7 @@ Result thread_barrier_init(ThreadBarrier *const self, USize const count) {
 }
 
 Result thread_barrier_wait(ThreadBarrier *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     Result result = thread_mutex_lock(&self->native_handle.mutex);
@@ -200,7 +220,7 @@ Result thread_barrier_wait(ThreadBarrier *const self) {
     }
 
     if (result != 0) {
-        return result_from_os();
+        return result_from_os_code((U32) result);
     }
 
     return RESULT_SUCCESS;
@@ -208,7 +228,7 @@ Result thread_barrier_wait(ThreadBarrier *const self) {
 }
 
 Result thread_barrier_uninit(ThreadBarrier *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     /* Always run both teardowns; return the first error if either fails. */
@@ -217,8 +237,10 @@ Result thread_barrier_uninit(ThreadBarrier *const self) {
 
     return result_is_error(mutex_result) ? mutex_result : cond_result;
 #else
-    if (pthread_barrier_destroy(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_barrier_destroy(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 
     return RESULT_SUCCESS;
@@ -230,13 +252,15 @@ Result thread_barrier_uninit(ThreadBarrier *const self) {
  *============================================================================*/
 
 Result thread_cond_init(ThreadCond *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     InitializeConditionVariable(&self->native_handle);
 #else
-    if (pthread_cond_init(&self->native_handle, nullptr)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_init(&self->native_handle, nullptr);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -244,16 +268,18 @@ Result thread_cond_init(ThreadCond *const self) {
 }
 
 Result thread_cond_mutex_wait(ThreadCond *const self, ThreadMutex *const mutex) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "mutex", (void*) mutex);
+    _thread_check_null(self);
+    _thread_check_null(mutex);
 
 #ifdef OS_WINDOWS
     if (!SleepConditionVariableCS(&self->native_handle, &mutex->native_handle, INFINITE)) {
         return result_from_os();
     }
 #else
-    if (pthread_cond_wait(&self->native_handle, &mutex->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_wait(&self->native_handle, &mutex->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -261,8 +287,8 @@ Result thread_cond_mutex_wait(ThreadCond *const self, ThreadMutex *const mutex) 
 }
 
 Result thread_cond_rwlock_wait(ThreadCond *const self, ThreadRWLock *const rwlock) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "rwlock", (void*) rwlock);
+    _thread_check_null(self);
+    _thread_check_null(rwlock);
 
 #ifdef OS_WINDOWS
     if (!SleepConditionVariableSRW(
@@ -277,22 +303,28 @@ Result thread_cond_rwlock_wait(ThreadCond *const self, ThreadRWLock *const rwloc
     (void) self;
     (void) rwlock;
 
-    return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_CRITICAL);
+    return RESULT_THREAD_UNSUPPORTED_CODE;
 #endif
 }
 
 Result thread_cond_mutex_timedwait(ThreadCond *const self, ThreadMutex *const mutex, ISize const ms) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "mutex", (void*) mutex);
+    _thread_check_null(self);
+    _thread_check_null(mutex);
 
 #ifdef OS_WINDOWS
     if (!SleepConditionVariableCS(&self->native_handle, &mutex->native_handle, (DWORD) _ms_to_timeout(ms))) {
+        if (GetLastError() == ERROR_TIMEOUT) {
+            return RESULT_THREAD_TIMEOUT_CODE;
+        }
+
         return result_from_os();
     }
 #else
     if (ms < 0) {
-        if (pthread_cond_wait(&self->native_handle, &mutex->native_handle)) {
-            return result_from_os();
+        I32 const error_code = pthread_cond_wait(&self->native_handle, &mutex->native_handle);
+
+        if (error_code != 0) {
+            return result_from_os_code((U32) error_code);
         }
 
         return RESULT_SUCCESS;
@@ -302,15 +334,26 @@ Result thread_cond_mutex_timedwait(ThreadCond *const self, ThreadMutex *const mu
 
     if (!_timespec_conversion(ms, &time)) {
         // clock_gettime failed (extremely rare); fall back to an infinite wait
-        if (pthread_cond_wait(&self->native_handle, &mutex->native_handle)) {
-            return result_from_os();
+        I32 const error_code = pthread_cond_wait(&self->native_handle, &mutex->native_handle);
+
+        if (error_code != 0) {
+            return result_from_os_code((U32) error_code);
         }
 
         return RESULT_SUCCESS;
     }
 
-    if (pthread_cond_timedwait(&self->native_handle, &mutex->native_handle, &time)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_timedwait(&self->native_handle, &mutex->native_handle, &time);
+
+    // The named code, not result_from_os_code(ETIMEDOUT): the classifier would
+    // file a cond timeout under NETWORK, and the named value is byte-identical
+    // to what the Windows branch returns, so callers can compare with ==.
+    if (error_code == ETIMEDOUT) {
+        return RESULT_THREAD_TIMEOUT_CODE;
+    }
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -318,13 +361,17 @@ Result thread_cond_mutex_timedwait(ThreadCond *const self, ThreadMutex *const mu
 }
 
 Result thread_cond_rwlock_timedwait(ThreadCond *const self, ThreadRWLock *const rwlock, ISize const ms) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "rwlock", (void*) rwlock);
+    _thread_check_null(self);
+    _thread_check_null(rwlock);
 
 #ifdef OS_WINDOWS
     if (!SleepConditionVariableSRW(
             &self->native_handle, &rwlock->native_handle,
             (DWORD) _ms_to_timeout(ms), CONDITION_VARIABLE_LOCKMODE_SHARED)) {
+        if (GetLastError() == ERROR_TIMEOUT) {
+            return RESULT_THREAD_TIMEOUT_CODE;
+        }
+
         return result_from_os();
     }
 
@@ -335,18 +382,20 @@ Result thread_cond_rwlock_timedwait(ThreadCond *const self, ThreadRWLock *const 
     (void) rwlock;
     (void) ms;
 
-    return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_CRITICAL);
+    return RESULT_THREAD_UNSUPPORTED_CODE;
 #endif
 }
 
 Result thread_cond_wake(ThreadCond *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     WakeConditionVariable(&self->native_handle);
 #else
-    if (pthread_cond_signal(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_signal(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -354,13 +403,15 @@ Result thread_cond_wake(ThreadCond *const self) {
 }
 
 Result thread_cond_wake_all(ThreadCond *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     WakeAllConditionVariable(&self->native_handle);
 #else
-    if (pthread_cond_broadcast(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_broadcast(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -368,12 +419,14 @@ Result thread_cond_wake_all(ThreadCond *const self) {
 }
 
 Result thread_cond_uninit(ThreadCond *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
     // Windows CONDITION_VARIABLE doesn't need destruction; POSIX requires it.
 #ifndef OS_WINDOWS
-    if (pthread_cond_destroy(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_cond_destroy(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -385,13 +438,15 @@ Result thread_cond_uninit(ThreadCond *const self) {
  *============================================================================*/
 
 Result thread_mutex_init(ThreadMutex *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     InitializeCriticalSection(&self->native_handle);
 #else
-    if (pthread_mutex_init(&self->native_handle, nullptr)) {
-        return result_from_os();
+    I32 const error_code = pthread_mutex_init(&self->native_handle, nullptr);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -399,13 +454,15 @@ Result thread_mutex_init(ThreadMutex *const self) {
 }
 
 Result thread_mutex_lock(ThreadMutex *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     EnterCriticalSection(&self->native_handle);
 #else
-    if (pthread_mutex_lock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_mutex_lock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -413,15 +470,24 @@ Result thread_mutex_lock(ThreadMutex *const self) {
 }
 
 Result thread_mutex_lock_try(ThreadMutex *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (!TryEnterCriticalSection(&self->native_handle)) {
         return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
     }
 #else
-    if (pthread_mutex_trylock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_mutex_trylock(&self->native_handle);
+
+    // EBUSY (held elsewhere) mirrors the Windows branch's return exactly, so
+    // cross-platform callers see a single CROSS-THREAD contention contract.
+    // Same-thread relocking stays platform-divergent (see ThreadMutex's doc).
+    if (error_code == EBUSY) {
+        return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
+    }
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -429,13 +495,15 @@ Result thread_mutex_lock_try(ThreadMutex *const self) {
 }
 
 Result thread_mutex_unlock(ThreadMutex *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     LeaveCriticalSection(&self->native_handle);
 #else
-    if (pthread_mutex_unlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_mutex_unlock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -443,13 +511,15 @@ Result thread_mutex_unlock(ThreadMutex *const self) {
 }
 
 Result thread_mutex_uninit(ThreadMutex *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     DeleteCriticalSection(&self->native_handle);
 #else
-    if (pthread_mutex_destroy(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_mutex_destroy(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -461,13 +531,15 @@ Result thread_mutex_uninit(ThreadMutex *const self) {
  *============================================================================*/
 
 Result thread_rwlock_init(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     InitializeSRWLock(&self->native_handle);
 #else
-    if (pthread_rwlock_init(&self->native_handle, nullptr)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_init(&self->native_handle, nullptr);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -475,13 +547,15 @@ Result thread_rwlock_init(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_read_lock(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     AcquireSRWLockShared(&self->native_handle);
 #else
-    if (pthread_rwlock_rdlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_rdlock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -489,15 +563,23 @@ Result thread_rwlock_read_lock(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_read_lock_try(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (!TryAcquireSRWLockShared(&self->native_handle)) {
         return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
     }
 #else
-    if (pthread_rwlock_tryrdlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_tryrdlock(&self->native_handle);
+
+    // EBUSY parity with the Windows branch, as in thread_mutex_lock_try.
+    // EAGAIN (max concurrent readers) joins it: saturation is contention too.
+    if (error_code == EBUSY || error_code == EAGAIN) {
+        return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
+    }
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -505,13 +587,15 @@ Result thread_rwlock_read_lock_try(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_write_lock(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     AcquireSRWLockExclusive(&self->native_handle);
 #else
-    if (pthread_rwlock_wrlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_wrlock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -519,15 +603,22 @@ Result thread_rwlock_write_lock(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_write_lock_try(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (!TryAcquireSRWLockExclusive(&self->native_handle)) {
         return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
     }
 #else
-    if (pthread_rwlock_trywrlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_trywrlock(&self->native_handle);
+
+    // EBUSY parity with the Windows branch, as in thread_mutex_lock_try.
+    if (error_code == EBUSY) {
+        return result_make(RESULT_CATEGORY_STATE, 0, RESULT_FLAG_RETRYABLE);
+    }
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -535,13 +626,15 @@ Result thread_rwlock_write_lock_try(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_read_unlock(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     ReleaseSRWLockShared(&self->native_handle);
 #else
-    if (pthread_rwlock_unlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_unlock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -549,13 +642,15 @@ Result thread_rwlock_read_unlock(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_write_unlock(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     ReleaseSRWLockExclusive(&self->native_handle);
 #else
-    if (pthread_rwlock_unlock(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_unlock(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -563,12 +658,14 @@ Result thread_rwlock_write_unlock(ThreadRWLock *const self) {
 }
 
 Result thread_rwlock_uninit(ThreadRWLock *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
     // Windows SRWLOCK doesn't need destruction; POSIX requires it.
 #ifndef OS_WINDOWS
-    if (pthread_rwlock_destroy(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_rwlock_destroy(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -580,14 +677,16 @@ Result thread_rwlock_uninit(ThreadRWLock *const self) {
  *============================================================================*/
 
 Result thread_attr_init_1(ThreadAttr *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     self->native_handle.stack_size = 0;
     self->native_handle.detach     = false;
 #else
-    if (pthread_attr_init(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_attr_init(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -595,7 +694,7 @@ Result thread_attr_init_1(ThreadAttr *const self) {
 }
 
 Result thread_attr_init_2(ThreadAttr *const self, ISize const stack_size) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
     Result result = thread_attr_init_1(self);
 
@@ -613,7 +712,7 @@ Result thread_attr_init_2(ThreadAttr *const self, ISize const stack_size) {
 }
 
 Result thread_attr_init_3(ThreadAttr *const self, bool const detach) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
     Result result = thread_attr_init_1(self);
 
@@ -631,7 +730,7 @@ Result thread_attr_init_3(ThreadAttr *const self, bool const detach) {
 }
 
 Result thread_attr_init_4(ThreadAttr *const self, bool const detach, ISize const stack_size) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
     Result result = thread_attr_init_1(self);
 
@@ -657,7 +756,7 @@ Result thread_attr_init_4(ThreadAttr *const self, bool const detach, ISize const
 }
 
 Result thread_attr_set_stacksize(ThreadAttr *const self, ISize const stack_size) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (stack_size < 0) {
@@ -670,8 +769,10 @@ Result thread_attr_set_stacksize(ThreadAttr *const self, ISize const stack_size)
         return result_make(RESULT_CATEGORY_ARGUMENT, 0, RESULT_FLAG_RETRYABLE);
     }
 
-    if (pthread_attr_setstacksize(&self->native_handle, stack_size)) {
-        return result_from_os();
+    I32 const error_code = pthread_attr_setstacksize(&self->native_handle, stack_size);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -679,15 +780,17 @@ Result thread_attr_set_stacksize(ThreadAttr *const self, ISize const stack_size)
 }
 
 Result thread_attr_set_detach(ThreadAttr *const self, bool const detach) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     self->native_handle.detach = detach;
 #else
     I32 const state = detach ? PTHREAD_CREATE_DETACHED : PTHREAD_CREATE_JOINABLE;
 
-    if (pthread_attr_setdetachstate(&self->native_handle, state)) {
-        return result_from_os();
+    I32 const error_code = pthread_attr_setdetachstate(&self->native_handle, state);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -695,11 +798,13 @@ Result thread_attr_set_detach(ThreadAttr *const self, bool const detach) {
 }
 
 Result thread_attr_uninit(ThreadAttr *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifndef OS_WINDOWS
-    if (pthread_attr_destroy(&self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_attr_destroy(&self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 
@@ -715,8 +820,8 @@ Result thread_create_1(Thread *const self, FpThreadCallback const cb, void *cons
 }
 
 Result thread_create_2(Thread *const self, ThreadAttr const *const attr, FpThreadCallback const cb, void *const data) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "cb", (void*) cb);
+    _thread_check_null(self);
+    _thread_check_null((void*) cb);
 
 #ifdef OS_WINDOWS
     if (attr != nullptr && attr->native_handle.stack_size < 0) {
@@ -760,19 +865,23 @@ Result thread_create_2(Thread *const self, ThreadAttr const *const attr, FpThrea
     args->data = data;
 
     if (attr == nullptr) {
-        if (pthread_create(&self->native_handle, nullptr, _thread_callback_wrapper, args)) {
+        I32 const error_code = pthread_create(&self->native_handle, nullptr, _thread_callback_wrapper, args);
+
+        if (error_code != 0) {
             free(args);
 
-            return result_from_os();
+            return result_from_os_code((U32) error_code);
         }
 
         return RESULT_SUCCESS;
     }
 
-    if (pthread_create(&self->native_handle, &attr->native_handle, _thread_callback_wrapper, args)) {
+    I32 const error_code = pthread_create(&self->native_handle, &attr->native_handle, _thread_callback_wrapper, args);
+
+    if (error_code != 0) {
         free(args);
 
-        return result_from_os();
+        return result_from_os_code((U32) error_code);
     }
 
     // The caller retains ownership of attr and is responsible for uninit'ing it.
@@ -785,7 +894,7 @@ Result thread_join_1(Thread *const self) {
 }
 
 Result thread_join_2(Thread *const self, I32 *const code) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (self->native_handle == nullptr) {
@@ -828,8 +937,10 @@ Result thread_join_2(Thread *const self, I32 *const code) {
 #else
     void *retval = nullptr;
 
-    if (pthread_join(self->native_handle, code != nullptr ? &retval : nullptr)) {
-        return result_from_os();
+    I32 const error_code = pthread_join(self->native_handle, code != nullptr ? &retval : nullptr);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 
     if (code != nullptr) {
@@ -841,7 +952,7 @@ Result thread_join_2(Thread *const self, I32 *const code) {
 }
 
 Result thread_detach(Thread *const self) {
-    error_check_null(LOG_METADATA, "self", (void*) self);
+    _thread_check_null(self);
 
 #ifdef OS_WINDOWS
     if (self->native_handle == nullptr) {
@@ -858,8 +969,10 @@ Result thread_detach(Thread *const self) {
 
     self->native_handle = nullptr;
 #else
-    if (pthread_detach(self->native_handle)) {
-        return result_from_os();
+    I32 const error_code = pthread_detach(self->native_handle);
+
+    if (error_code != 0) {
+        return result_from_os_code((U32) error_code);
     }
 #endif
 

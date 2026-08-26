@@ -35,7 +35,7 @@
  *   - No per-block metadata is stored.
  *
  * Dependencies:
- *   - <util/memory/memory.h> for allocation and the framework types.
+ *   - <memory/memory.h> for allocation and the framework types.
  *
  * See arena_linear.c for implementation details.
  */
@@ -47,7 +47,7 @@
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/memory/memory.h>
+#include <memory/memory.h>
 
 /*==============================================================================
  * MARK: - Types
@@ -69,7 +69,10 @@ typedef struct ArenaLinear ArenaLinear;
  * @brief Allocate a block of memory from the linear arena.
  * @param self Arena instance.
  * @param byte_count Number of bytes to allocate.
- * @return Pointer to allocated memory, or nullptr on failure.
+ * @return Pointer to allocated memory. Under ERROR_CHECK_ENABLED this ABORTS
+ *         when the request cannot be satisfied - exhaustion included, and
+ *         byte_count values large enough to overflow the alignment round-up.
+ *         Use arena_linear_try_alloc for the recovering variant.
  * @note Individual blocks cannot be freed.
  */
 void* arena_linear_alloc(ArenaLinear *const self, USize const byte_count);

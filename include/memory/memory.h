@@ -3,7 +3,6 @@
  *
  * Features:
  *   - Safe, flexible memory allocation, copying, and zeroing
- *   - Optional hooks for custom allocators
  *   - Macros for common memory sizes (KB, MB, GB, TB)
  *   - Error-checked, metadata-rich logging for all operations
  *   - Integration with the error and math modules
@@ -20,8 +19,9 @@
  *   function returns early and logs an error.
  *
  * Thread Safety:
- *   All functions are thread-safe if the underlying allocator is thread-safe. If
- *   custom hooks are used, ensure they are thread-safe.
+ *   All functions are thread-safe if the underlying allocator is thread-safe.
+ *   The interception seam for instrumentation and fault injection is the
+ *   LINKER (-Wl,--wrap=calloc / --wrap=realloc), not a hooks API.
  *
  * Memory Management:
  *   memory_alloc and memory_realloc return owned heap memory the caller must
@@ -52,9 +52,6 @@
 #include <stddef.h>
 
 #include <error/error.h>
-// Local edit for the standalone arbor bundle: CFW upstream includes <math/math.h> (the
-// SIMD/cglm math umbrella). arbor uses only a few scalar helpers, so it includes
-// <math/scalar.h> directly, keeping the bundled subset free of the cglm dependency.
 #include <math/scalar.h>
 
 /*==============================================================================
@@ -85,41 +82,15 @@
 #define MEMORY_SIZE_TB (MEMORY_SIZE_GB * 1024ULL)
 
 /*==============================================================================
- * MARK: - Types
- *============================================================================*/
-
-#ifdef MEMORY_HOOKS_IMPLEMENTATION
-/**
- * @brief Function pointer for custom allocation.
- * @param data_size Number of bytes to allocate.
- * @return Pointer to allocated memory.
- */
-typedef void* (*FpAlloc)(USize data_size);
-
-/**
- * @brief Function pointer for custom deallocation.
- * @param buffer Pointer to memory to free.
- */
-typedef void (*FpFree)(void *buffer);
-
-/**
- * @brief Structure for custom memory hooks.
- * @note If you set custom hooks, ensure they are thread-safe.
- */
-typedef struct {
-    FpAlloc allocate;   /**< Custom allocation function. */
-    FpFree  deallocate; /**< Custom deallocation function. */
-} MemoryHooks;
-#endif // MEMORY_HOOKS_IMPLEMENTATION
-
-/*==============================================================================
  * MARK: - API
  *============================================================================*/
 
 /**
  * @brief Allocate a block of memory.
  * @param byte_count Number of bytes to allocate.
- * @return Pointer to allocated memory, or nullptr on failure.
+ * @return Pointer to allocated memory; under ERROR_CHECK_ENABLED this ABORTS on allocation
+ *         failure and on byte_count == 0 (nullptr returns happen only in unchecked builds).
+ *         Use memory_try_alloc for any size derived from outside the program.
  * @note ALWAYS zeroed. This is a framework guarantee rather than a build option, so a caller
  *       may rely on a fresh allocation reading as all zero without writing it. It does NOT
  *       extend to a block that has since been written and reused - stale bytes there are the
@@ -137,7 +108,7 @@ void* memory_alloc(USize const byte_count);
  * @param dst Destination buffer.
  * @param src Source buffer.
  * @param src_size Number of bytes to copy.
- * @note Buffers must not overlap.
+ * @note Buffers must not overlap. A src_size of 0 is a documented no-op.
  * @code
  * memory_copy_1(dst, src, size);
  * @endcode
@@ -150,7 +121,8 @@ void memory_copy_1(void *const dst, void const *const src, USize const src_size)
  * @param dst_size Size of destination buffer.
  * @param src Source buffer.
  * @param src_size Number of bytes to copy.
- * @note Fails if src_size > dst_size.
+ * @note An overflowing copy (src_size > dst_size) is REFUSED in every build; the error
+ *       check is the checked-build diagnostic. A src_size of 0 is a documented no-op.
  * @code
  * memory_copy_2(dst, dst_size, src, src_size);
  * @endcode
@@ -163,6 +135,10 @@ void memory_copy_2(void *const dst, USize const dst_size, void const *const src,
  * @code
  * memory_delete(&buffer);
  * @endcode
+ * @note Call sites holding a typed pointer cast with `(void**) &pointer`; writing nullptr
+ *       through the void** into a typed object is formally an aliasing violation the
+ *       framework accepts deliberately - every supported ABI uses one uniform
+ *       object-pointer representation.
  */
 void memory_delete(void **const data);
 
@@ -177,7 +153,12 @@ bool memory_empty(void const *const self);
  * @brief Compute the next power-of-two fit for a given size/count.
  * @param byte_size Size of each element.
  * @param byte_count Number of elements.
- * @return Fitted size in bytes (power-of-two, >= byte_size * byte_count).
+ * @return Fitted size in bytes (power-of-two, >= byte_size * byte_count) - except that a
+ *         product past USIZE_MAX / 2 is returned AS-IS (not rounded up; the next power of
+ *         two would overflow). Under ERROR_CHECK_ENABLED a zero operand ABORTS before the
+ *         in-function guard runs, but 0 IS still reachable in checked builds when the
+ *         MULTIPLICATION overflows (both operands nonzero pass the checks); zero-operand 0
+ *         returns happen only in unchecked builds.
  * @code
  * USize fit = memory_fit_size(sizeof(int), 100);
  * @endcode
@@ -207,7 +188,12 @@ void memory_free(void const *const data);
  * @param byte_count Number of bytes to allocate.
  * @return Pointer to reallocated memory, or nullptr on failure.
  * @note Growing zeroes only [old_byte_count, byte_count); the preserved bytes are untouched.
- *       Shrinking zeroes nothing. A nullptr data behaves exactly as memory_alloc.
+ *       Shrinking zeroes nothing. A nullptr data allocates fresh via the RECOVERING
+ *       memory_try_alloc - the whole function reports OOM as nullptr on every path.
+ * @note Ownership on failure: the ORIGINAL block is unchanged and still owned by the caller,
+ *       so the idiomatic `p = memory_realloc(p, old, new)` leaks it - keep the old pointer
+ *       until success. On success the passed pointer is invalid (not nulled; this function
+ *       takes it by value, so MEMORY_NON_DANGLING_POINTER cannot apply).
  * @code
  * void *new_buffer = memory_realloc(buffer, old_size, new_size);
  * @endcode

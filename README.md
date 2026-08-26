@@ -133,13 +133,14 @@ on your `PATH` to install it.
 arbor is built on a small, self-contained subset of a larger C framework ("CFW"). Rather than
 depend on that framework, the exact modules arbor uses (memory, strings, containers, `dir`/
 `file`, `datetime`, `argparse`, …) are bundled under `include/`, so this repository builds
-standalone. Two headers there carry a tiny local edit to keep the subset free of an unrelated
-math/SIMD dependency — see the comments in `include/util/memory/memory.h` and
-`include/math/scalar.h`.
+standalone. This package deliberately vendors no third-party headers at all. Two headers carry a
+tiny local edit that keeps the subset free of an unrelated math/SIMD dependency — see the
+comments in `include/memory/memory.h` and `include/math/scalar.h`.
 
 `include/` is a vendored snapshot periodically refreshed from upstream CFW; prefer patches
 against `src/`, and flag any `include/` fix so it can be upstreamed rather than lost on the
-next sync.
+next sync. `reapply_local_edits.py` reapplies the deliberate divergences after any re-vendor —
+run it (or `--check`) before trusting a fresh copy.
 
 ## Notes & limits
 

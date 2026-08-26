@@ -4,6 +4,35 @@ All notable changes to arbor are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and arbor uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-08-26
+
+A bug-fix release. No option or output format changed; one refusal path changed its exit code,
+noted below.
+
+### Fixed
+
+- **A rejected `--min-size` could empty the `-o` file.** The value was read as plain text and
+  parsed in `main`, which happened *after* the output file had already been opened for writing
+  — and opening for writing truncates. So `arbor -o notes.md --min-size 10X src` refused the
+  run, correctly, having already destroyed `notes.md`. Parsing now runs inside the argument
+  parser as a converter, so the refusal lands before anything is opened. A converter cannot be
+  late.
+
+  Verified against both binaries on the same input: 1.1.0 left `notes.md` at 0 bytes, 1.1.1
+  leaves it byte-for-byte untouched.
+
+### Changed
+
+- **A malformed `--min-size` now exits 2 rather than 1.** It is reported by the argument parser
+  now, so it exits the way every other bad option already did; previously this one case was
+  reported by `main` and used its own code. Scripts that test for exactly 1 here need updating.
+  arbor does not otherwise document an exit-code contract: 0 is success, non-zero is failure.
+- The bundled `include/` snapshot was refreshed from upstream CFW. The framework moved its
+  `memory`, `allocator`, `arena` and `tuple` modules out of `util/` to the include root, so the
+  vendored tree is flatter. Nothing in arbor's own API moved.
+- `CMakeLists.txt` reported version 1.0.0 throughout the 1.1.0 series; it now tracks the real
+  version.
+
 ## [1.1.0] - 2026-08-14
 
 Six additive features and a faster release build. **No existing output changed**: the default

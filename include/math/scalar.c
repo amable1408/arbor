@@ -77,7 +77,7 @@ USize math_floor_u(FSize const value) {
 
     FSize const floored = floorl(value);
 
-    if (floored > (FSize) USIZE_MAX) {
+    if (floored >= (FSize) USIZE_MAX) {
         trace_log_pop();
 
         return 0;
@@ -147,7 +147,7 @@ USize math_pow_u(FSize const base, FSize const exp) {
 
     FSize const result = powl(base, exp);
 
-    if (result < 0 || result != result || result > (FSize) USIZE_MAX) {
+    if (result < 0 || result != result || result >= (FSize) USIZE_MAX) {
         trace_log_pop();
 
         return 0;
@@ -179,7 +179,7 @@ USize math_round_u(FSize const value) {
 
     FSize const rounded = round(value);
 
-    if (rounded > (FSize) USIZE_MAX) {
+    if (rounded >= (FSize) USIZE_MAX) {
         trace_log_pop();
 
         return 0;

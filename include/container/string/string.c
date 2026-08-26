@@ -22,11 +22,20 @@
  *
  * See string.h for API documentation and usage details.
  */
+/*==============================================================================
+ * MARK: - Includes
+ *============================================================================*/
 #include <container/string/string.h>
 
-#define STRING_GROWTH_FACTOR 2
+/*==============================================================================
+ * MARK: - Macros and Constants
+ *============================================================================*/
+#define _STRING_FROM_NUMBERS_FLOAT_BUFFER_SIZE 128
+#define _STRING_GROWTH_FACTOR 2
 
-// === Static/Internal Functions ===
+/*==============================================================================
+ * MARK: - Static/Internal Functions
+ *============================================================================*/
 #ifdef ARENA_IMPLEMENTATION
 static String _string_adopt(char *const data, USize const data_size, Arena *const allocator)
 #else
@@ -39,7 +48,7 @@ static String _string_adopt(char *const data, USize const data_size)
      * BORROWING constructor, so a producing function must not use it for its own
      * result: the flag would say view and the buffer would never be released. */
 #ifdef ARENA_IMPLEMENTATION
-    String string = allocator != nullptr
+    String string = !memory_empty(allocator)
         ? string_alloc_init_4(data, data_size, allocator)
         : string_init_4(data, data_size);
 #else
@@ -54,7 +63,7 @@ static String _string_adopt(char *const data, USize const data_size)
 }
 
 #ifdef ARENA_IMPLEMENTATION
-static String _string_from_numbers_int(ISize const number, U8 const padding, Arena *allocator)
+static String _string_from_numbers_int(ISize const number, U8 const padding, Arena *const allocator)
 #else
 static String _string_from_numbers_int(ISize const number, U8 const padding)
 #endif // ARENA_IMPLEMENTATION
@@ -80,12 +89,24 @@ static String _string_from_numbers_int(ISize const number, U8 const padding)
     USize const buffer_size = sign_size + padding + digits;
 
 #ifdef ARENA_IMPLEMENTATION
-    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
 #else
-    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-    error_check_null(LOG_METADATA, "buffer", (void*) buffer);
+    /* Null only from a REFUSED arena; degrade to the plain empty String rather
+     * than abort (the error_check that stood here was an abort-style refusal). */
+    if (memory_empty(buffer)) {
+#ifdef ARENA_IMPLEMENTATION
+        String const empty = memory_empty(allocator) ? string_init_1() : string_alloc_init_1(allocator);
+#else
+        String const empty = string_init_1();
+#endif // ARENA_IMPLEMENTATION
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char_fill(buffer, buffer_size, '0');
 
@@ -114,8 +135,9 @@ static String _string_from_numbers_int(ISize const number, U8 const padding)
 
     return string;
 }
+
 #ifdef ARENA_IMPLEMENTATION
-static String _string_from_numbers_uint(USize const number, U8 const padding, Arena *allocator)
+static String _string_from_numbers_uint(USize const number, U8 const padding, Arena *const allocator)
 #else
 static String _string_from_numbers_uint(USize const number, U8 const padding)
 #endif // ARENA_IMPLEMENTATION
@@ -140,12 +162,24 @@ static String _string_from_numbers_uint(USize const number, U8 const padding)
     USize const buffer_size = sign_size + padding + digits;
 
 #ifdef ARENA_IMPLEMENTATION
-    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
 #else
-    char *const buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-    error_check_null(LOG_METADATA, "buffer", (void*) buffer);
+    /* Null only from a REFUSED arena; degrade to the plain empty String rather
+     * than abort (the error_check that stood here was an abort-style refusal). */
+    if (memory_empty(buffer)) {
+#ifdef ARENA_IMPLEMENTATION
+        String const empty = memory_empty(allocator) ? string_init_1() : string_alloc_init_1(allocator);
+#else
+        String const empty = string_init_1();
+#endif // ARENA_IMPLEMENTATION
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char_fill(buffer, buffer_size, '0');
 
@@ -170,8 +204,9 @@ static String _string_from_numbers_uint(USize const number, U8 const padding)
 
     return string;
 }
+
 #ifdef ARENA_IMPLEMENTATION
-static String _string_init(Arena *allocator)
+static String _string_init(Arena *const allocator)
 #else
 static String _string_init(void)
 #endif // ARENA_IMPLEMENTATION
@@ -179,7 +214,7 @@ static String _string_init(void)
     String string = DEFAULT_INITIALIZATION;
 
 #ifdef ARENA_IMPLEMENTATION
-    if (allocator != nullptr) {
+    if (!memory_empty(allocator)) {
         string.allocator = allocator;
     }
 #endif // ARENA_IMPLEMENTATION
@@ -201,7 +236,7 @@ static void _string_uninit(String *const self)
      * so it used to hand borrowed memory - an lws payload, a request's interior
      * buffer, a literal - straight to the allocator. The fields are cleared either
      * way so a released String never keeps a live-looking pointer. */
-    if (self->owned && self->data != nullptr) {
+    if (self->owned && !memory_empty(self->data)) {
 #ifdef ARENA_IMPLEMENTATION
         allocator_release(self->data, allocator);
 #else
@@ -217,14 +252,16 @@ static void _string_uninit(String *const self)
     trace_log_pop();
 }
 
-// === Arena-backed API ===
+/*==============================================================================
+ * MARK: - Arena-backed API
+ *============================================================================*/
 #ifdef ARENA_IMPLEMENTATION
 String string_alloc_from_numbers_float_1(FSize const number, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    char buffer[128] = DEFAULT_INITIALIZATION;
+    char buffer[_STRING_FROM_NUMBERS_FLOAT_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
     char_from_numbers_float_1(buffer, sizeof(buffer), number);
 
@@ -240,7 +277,7 @@ String string_alloc_from_numbers_float_2(FSize const number, U8 const precision,
 
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    char buffer[128] = DEFAULT_INITIALIZATION;
+    char buffer[_STRING_FROM_NUMBERS_FLOAT_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
     char_from_numbers_float_2(buffer, sizeof(buffer), number, precision);
 
@@ -291,6 +328,85 @@ String string_alloc_from_numbers_uint_2(USize const number, U8 const padding, Ar
     return string;
 }
 
+String string_alloc_from_replace_1(String const *const self, char const *const find, char const *const replace, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "find", (void*) find);
+    error_check_null(LOG_METADATA, "replace", (void*) replace);
+    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    String const string = string_alloc_from_replace_2(self, find, char_length(find), replace, char_length(replace), allocator);
+
+    trace_log_pop();
+
+    return string;
+}
+
+String string_alloc_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "find", (void*) find);
+    error_check_null(LOG_METADATA, "replace", (void*) replace);
+    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    /* Nothing in an empty String can be replaced, and char_alloc_new_replace_2
+     * rejects the nullptr one carries. An empty find pattern is not settled here:
+     * it reaches the replace helper, which answers it with a verbatim copy. */
+    if (self->size == 0) {
+        String const empty = string_alloc_init_1(allocator);
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    char *const data = char_alloc_new_replace_2(self->data, self->size, find, find_size, replace, replace_size, allocator);
+    String buffer = string_alloc_init_1(allocator);
+
+    if (!memory_empty(data)) {
+        buffer = _string_adopt(data, char_length(data), allocator);
+    }
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+String string_alloc_from_trim(String const *const self, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    /* Trimming an empty String is empty; char_alloc_from_trim_2 rejects the nullptr
+     * it carries. Mirrors str_from_trim - the twins must not disagree on empty. */
+    if (self->size == 0) {
+        String const empty = string_alloc_init_1(allocator);
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    char *const data = char_alloc_from_trim_2(self->data, self->size, allocator);
+    String buffer = string_alloc_init_1(allocator);
+
+    if (!memory_empty(data)) {
+        USize const length = char_length(data);
+
+        buffer.capacity = length + CHAR_END_CHARACTER;
+        buffer.data = data;
+        buffer.owned = true;
+        buffer.size = length;
+    }
+
+    trace_log_pop();
+
+    return buffer;
+}
+
 String string_alloc_init_1(Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
@@ -311,9 +427,20 @@ String string_alloc_init_2(USize const capacity, Arena *const allocator) {
 
     String string = _string_init(allocator);
 
-    string.capacity = capacity;
+    char *const buffer = (char*) allocator_borrow(capacity, allocator);
 
-    string.data = allocator_borrow(string.capacity, allocator);
+    /* Null only from a REFUSED arena (the heap and live-arena paths abort instead).
+     * Assigning it anyway built a String claiming owned=true and capacity=N with
+     * data == nullptr - an object whose own invariants lie; string_format then
+     * null-derefed it. The plain empty String is the honest degraded result. */
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return string;
+    }
+
+    string.capacity = capacity;
+    string.data = buffer;
     string.owned = true;
 
     trace_log_pop();
@@ -403,8 +530,18 @@ String string_alloc_init_static(char const *const data, USize const data_size, A
         return empty;
     }
 
-    String string   = string_alloc_init_2(data_size + CHAR_END_CHARACTER, allocator);
-    string.size     = data_size;
+    String string = string_alloc_init_2(data_size + CHAR_END_CHARACTER, allocator);
+
+    /* A refused arena degrades alloc_init_2 to the plain empty; checked BEFORE the
+     * size assignment, or this would manufacture size > 0 with data == nullptr and
+     * char_copy_3 would abort one frame from the actual failure. */
+    if (memory_empty(string.data)) {
+        trace_log_pop();
+
+        return string;
+    }
+
+    string.size = data_size;
 
     char_copy_3(string.data, string.capacity, data, data_size);
 
@@ -417,52 +554,6 @@ String string_alloc_init_static(char const *const data, USize const data_size, A
     trace_log_pop();
 
     return string;
-}
-
-String string_alloc_from_replace_1(String const *const self, char const *const find, char const *const replace, Arena *const allocator) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_null(LOG_METADATA, "replace", (void*) replace);
-    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
-
-    String const string = string_alloc_from_replace_2(self, find, char_length(find), replace, char_length(replace), allocator);
-
-    trace_log_pop();
-
-    return string;
-}
-
-String string_alloc_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size, Arena *const allocator) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_null(LOG_METADATA, "replace", (void*) replace);
-    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
-
-    /* Nothing in an empty String can be replaced, and char_alloc_new_replace_2
-     * rejects the nullptr one carries. An empty find pattern is not settled here:
-     * it reaches the replace helper, which answers it with a verbatim copy. */
-    if (self->size == 0) {
-        String const empty = string_alloc_init_1(allocator);
-
-        trace_log_pop();
-
-        return empty;
-    }
-
-    char *const data = char_alloc_new_replace_2(self->data, self->size, find, find_size, replace, replace_size, allocator);
-    String buffer = string_alloc_init_1(allocator);
-
-    if (data != nullptr) {
-        buffer = _string_adopt(data, char_length(data), allocator);
-    }
-
-    trace_log_pop();
-
-    return buffer;
 }
 
 String string_alloc_join_1(String const *const *const parts, USize const count, char const *const separator, Arena *const allocator) {
@@ -487,7 +578,7 @@ String string_alloc_join_2(String const *const *const parts, USize const count, 
     /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
     String string = string_alloc_init_1(allocator);
 
-    for (USize i = 0; i < count; ++i) {
+    for (USize i = 0; i < count; i += 1) {
         error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
 
         if (parts[i]->size > 0) {
@@ -504,60 +595,20 @@ String string_alloc_join_2(String const *const *const parts, USize const count, 
     return string;
 }
 
-String string_alloc_from_trim(String const *const self, Arena *const allocator) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
-
-    /* Trimming an empty String is empty; char_alloc_from_trim_2 rejects the nullptr
-     * it carries. Mirrors str_from_trim - the twins must not disagree on empty. */
-    if (self->size == 0) {
-        String const empty = string_alloc_init_1(allocator);
-
-        trace_log_pop();
-
-        return empty;
-    }
-
-    char *const data = char_alloc_from_trim_2(self->data, self->size, allocator);
-    String buffer = string_alloc_init_1(allocator);
-
-    if (data != nullptr) {
-        USize const length = char_length(data);
-
-        buffer.capacity = length + CHAR_END_CHARACTER;
-        buffer.data = data;
-        buffer.owned = true;
-        buffer.size = length;
-    }
-
-    trace_log_pop();
-
-    return buffer;
-}
-
-void string_alloc_trim(String *const self, Arena *const allocator) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
-
-    String const buffer = string_alloc_from_trim(self, allocator);
-
-    string_uninit(self);
-
-    *self = buffer;
-
-    trace_log_pop();
-}
-
 String* string_alloc_new_1(Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
     String *const string = (String*) allocator_borrow(sizeof(String), allocator);
+
+    /* Null only from a REFUSED arena (the mirror of _str_new's guard - the same
+     * struct-borrow site memsec caught on the str side). Propagate the nullptr. */
+    if (memory_empty(string)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     *string = _string_init(allocator);
 
@@ -572,6 +623,13 @@ String* string_alloc_new_2(USize const capacity, Arena *const allocator) {
     error_check_non_value_uint(LOG_METADATA, "capacity", capacity);
 
     String *const string = string_alloc_new_1(allocator);
+
+    /* A refused arena propagates as nullptr from the struct borrow. */
+    if (memory_empty(string)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     *string = string_alloc_init_2(capacity, allocator);
 
@@ -594,6 +652,13 @@ String* string_alloc_new_4(char *const data, USize const data_size, Arena *const
     trace_log_push(LOG_METADATA);
 
     String *const string = string_alloc_new_1(allocator);
+
+    /* A refused arena propagates as nullptr from the struct borrow. */
+    if (memory_empty(string)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     /* A VIEW, matching string_alloc_init_4: data comes from the CALLER, so this is
      * not an adopt. _string_adopt is only for buffers this module allocated. */
@@ -643,6 +708,13 @@ String* string_alloc_new_static(char const *const data, USize const data_size, A
 
     String *const string = string_alloc_new_1(allocator);
 
+    /* A refused arena propagates as nullptr from the struct borrow. */
+    if (memory_empty(string)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
     *string = string_alloc_init_static(data, data_size, allocator);
 
     trace_log_pop();
@@ -650,9 +722,26 @@ String* string_alloc_new_static(char const *const data, USize const data_size, A
     return string;
 }
 
+void string_alloc_trim(String *const self, Arena *const allocator) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "allocator", (void*) allocator);
+
+    String const buffer = string_alloc_from_trim(self, allocator);
+
+    string_uninit(self);
+
+    *self = buffer;
+
+    trace_log_pop();
+}
+
 #endif // ARENA_IMPLEMENTATION
 
-// === Standard API ===
+/*==============================================================================
+ * MARK: - Standard API
+ *============================================================================*/
 void string_add_1(String *const self, char const *const data, USize const index) {
     trace_log_push(LOG_METADATA);
 
@@ -666,8 +755,16 @@ void string_add_2(String *const self, char const *const data, USize const data_s
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index > self->size", index > self->size);
-    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "USIZE_MAX - self->size", USIZE_MAX - self->size, "self->size + data_size overflows USize", data_size > USIZE_MAX - self->size);
+
+    /* index routinely arrives from data (an unchecked find result - CHAR_NPOS - or
+     * a parsed offset) and data_size can wrap the growth arithmetic; both refuse in
+     * every build (str_add_2's shape, the framework standard). index == size stays
+     * the legal append-at-end. */
+    if (index > self->size || data_size > USIZE_MAX - self->size - CHAR_END_CHARACTER) {
+        trace_log_pop();
+
+        return;
+    }
 
     /* Appending nothing is a no-op, not an error - strcat(s, "") does not fail. The
      * overflow check above is safe to run first at a zero size, so unlike _char_repeat
@@ -678,33 +775,41 @@ void string_add_2(String *const self, char const *const data, USize const data_s
         return;
     }
 
-    if (self->size + data_size > self->capacity) {
-        if (self->size == self->capacity) {
-            if (self->size + data_size > self->capacity * STRING_GROWTH_FACTOR) {
-                string_reserve(self, self->size + data_size);
-            }
-            else {
-                if (self->capacity == 0) {
-                    string_reserve(self, math_round_f(1 * STRING_GROWTH_FACTOR));
-                }
-                else {
-                    string_reserve(self, math_round_f(self->capacity * STRING_GROWTH_FACTOR));
-                }
-            }
-        }
-        else {
-            if (self->size + data_size >= self->capacity * STRING_GROWTH_FACTOR) {
-                string_reserve(self, (self->size + data_size) * STRING_GROWTH_FACTOR);
-            }
-            else {
-                string_reserve(self, self->capacity * STRING_GROWTH_FACTOR);
-            }
+    /* data may point INTO self->data (self-append): growth below releases the old
+     * buffer, and the splice would then read through the freed block - a UAF that
+     * survives on some CRTs only by accident. Capture the offset now and re-base
+     * after any growth. (A view's buffer is not released by reserve, but re-basing
+     * is correct there too: the bytes were copied into the new buffer.) */
+    bool const data_aliases_self = !memory_empty(self->data) && data >= self->data && data < self->data + self->size;
+    USize const alias_offset = data_aliases_self ? (USize) (data - self->data) : 0;
+
+    /* One reserve, sized once: at least the bytes needed INCLUDING the terminator
+     * (so the post-splice terminator reserve below never fires a second borrow),
+     * and at least geometric growth so appends stay amortized O(n). The four-branch
+     * ladder this replaces could call string_reserve twice per append. Integer
+     * arithmetic: the old float round-trip was UB above ~2^63. */
+    USize const required = self->size + data_size + CHAR_END_CHARACTER;
+
+    if (required > self->capacity) {
+        USize const doubled = self->capacity > USIZE_MAX / _STRING_GROWTH_FACTOR ? USIZE_MAX : self->capacity * _STRING_GROWTH_FACTOR;
+        USize const grown = doubled == 0 ? _STRING_GROWTH_FACTOR : doubled;
+
+        string_reserve(self, required > grown ? required : grown);
+
+        /* A refused arena leaves capacity unchanged; the splice below would then
+         * write past the real buffer, so refuse wholly instead. */
+        if (required > self->capacity) {
+            trace_log_pop();
+
+            return;
         }
     }
 
+    char const *const source = data_aliases_self ? self->data + alias_offset : data;
+
     if (index < self->size) {
         if (index == 0) {
-            for (USize i = self->size - 1; i >= index; --i) {
+            for (USize i = self->size - 1; i >= index; i -= 1) {
                 self->data[data_size + i] = self->data[i];
 
                 if (i == 0) {
@@ -713,20 +818,17 @@ void string_add_2(String *const self, char const *const data, USize const data_s
             }
         }
         else {
-            for (USize i = self->size - 1; i >= index; --i) {
+            for (USize i = self->size - 1; i >= index; i -= 1) {
                 self->data[data_size + i] = self->data[i];
             }
         }
     }
 
-    string_replace_2(self, data, data_size, index);
+    string_replace_2(self, source, data_size, index);
 
     self->size += data_size;
 
-    if (self->size >= self->capacity) {
-        string_reserve(self, self->size + CHAR_END_CHARACTER);
-    }
-
+    /* No second reserve: `required` above included the terminator slot. */
     self->data[self->size] = '\0';
 
     trace_log_pop();
@@ -845,16 +947,15 @@ void string_add_last_4(String *const self, String const *const data) {
 }
 
 char string_at(String const *const self, USize const index) {
-    trace_log_push(LOG_METADATA);
-
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
-    char const value = (char) self->data[index];
+    /* char_at/str_at parity: an index at or past the end is a legal QUERY answered
+     * '\0'. Untraced like str_at - accessors are leaves. */
+    if (index >= self->size) {
+        return '\0';
+    }
 
-    trace_log_pop();
-
-    return value;
+    return (char) self->data[index];
 }
 
 void string_clear(String *const self) {
@@ -1224,7 +1325,7 @@ void string_copy(String *const self, String const *const data) {
         string_uninit(self);
 
 #ifdef ARENA_IMPLEMENTATION
-        if (self->allocator != nullptr) {
+        if (!memory_empty(self->allocator)) {
             *self = string_alloc_init_6(data, self->allocator);
         }
         else {
@@ -1252,7 +1353,7 @@ void string_delete(String **const self) {
 
     string_uninit(*self);
 
-    if (allocator != nullptr) {
+    if (!memory_empty(allocator)) {
         allocator_release((void*) *self, allocator);
 
         *self = nullptr;
@@ -1345,11 +1446,21 @@ void string_erase(String *const self, USize const from, USize const to) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "from", from, "self->size", self->size, "from >= self->size", from >= self->size);
-    error_check_out_of_bound_uint(LOG_METADATA, "to", to, "self->size", self->size, "to >= self->size", to >= self->size);
+
+    /* from/to are regex-match-shaped values (main_pcre2 passes match.begin/end
+     * directly), so an out-of-range span refuses in every build. `to` is EXCLUSIVE,
+     * matching str_erase - this body used to pass `to` straight into char_erase_2's
+     * INCLUSIVE parameter (removing one byte more than the convention says) while
+     * decrementing size by only to - from, so bytes and size disagreed after every
+     * call. from == to is the legal empty erase, [size, size) included. */
+    if (from > to || to > self->size) {
+        trace_log_pop();
+
+        return;
+    }
 
     if (from < to) {
-        char_erase_2(self->data, self->size, from, to);
+        char_erase_2(self->data, self->size, from, to - 1);
 
         self->size -= to - from;
     }
@@ -1601,17 +1712,25 @@ void string_format(String *const self, char const *const format, ...) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "self->data", (void*) self->data);
-    error_check_non_value_uint(LOG_METADATA, "self->capacity", self->capacity);
     error_check_null(LOG_METADATA, "format", (void*) format);
+
+    /* No data/capacity precondition: on the default empty String (data == nullptr,
+     * capacity 0) the first render below is vsnprintf(nullptr, 0, ...) - the
+     * standard MEASURING call - and the grow path then allocates. The growable
+     * formatter must not abort on the growable type's own default state. */
 
     va_list args;
 
     va_start(args, format);
 
+    va_list args_copy;
+
+    va_copy(args_copy, args);
+
     ISize const size = (ISize) vsnprintf(self->data, (size_t) self->capacity, format, args);
 
     if (size <= 0) {
+        va_end(args_copy);
         va_end(args);
 
         trace_log_pop();
@@ -1619,10 +1738,35 @@ void string_format(String *const self, char const *const format, ...) {
         return;
     }
 
-    error_check_out_of_bound_uint(LOG_METADATA, "size", (USize) size, "self->capacity", self->capacity, "size >= self->capacity", (USize) size >= self->capacity);
+    /* vsnprintf returns the FULL rendered length; the error_check that stood here
+     * aborted when it exceeded capacity - and the length is data (in the live
+     * consumer it carried a User-Agent header), so a long input was a remote
+     * process kill. String is the GROWABLE type: grow and re-render from the
+     * va_copy captured above (the first render consumed `args`). A view grown
+     * here becomes an owner - string_reserve's documented behavior. */
+    if ((USize) size >= self->capacity) {
+        string_reserve(self, (USize) size + CHAR_END_CHARACTER);
+
+        /* A refused arena leaves capacity unchanged; keep the truncated render
+         * vsnprintf already produced (capacity - 1 bytes, terminated) rather than
+         * abort or return garbage. */
+        if ((USize) size >= self->capacity) {
+            string_set_size(self, self->capacity == 0 ? 0 : self->capacity - CHAR_END_CHARACTER);
+
+            va_end(args_copy);
+            va_end(args);
+
+            trace_log_pop();
+
+            return;
+        }
+
+        vsnprintf(self->data, (size_t) self->capacity, format, args_copy);
+    }
 
     string_set_size(self, (USize) size);
 
+    va_end(args_copy);
     va_end(args);
 
     trace_log_pop();
@@ -1631,7 +1775,7 @@ void string_format(String *const self, char const *const format, ...) {
 String string_from_numbers_float_1(FSize const number) {
     trace_log_push(LOG_METADATA);
 
-    char buffer[128] = DEFAULT_INITIALIZATION;
+    char buffer[_STRING_FROM_NUMBERS_FLOAT_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
     char_from_numbers_float_1(buffer, sizeof(buffer), number);
 
@@ -1645,7 +1789,7 @@ String string_from_numbers_float_1(FSize const number) {
 String string_from_numbers_float_2(FSize const number, U8 const precision) {
     trace_log_push(LOG_METADATA);
 
-    char buffer[128] = DEFAULT_INITIALIZATION;
+    char buffer[_STRING_FROM_NUMBERS_FLOAT_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
     char_from_numbers_float_2(buffer, sizeof(buffer), number, precision);
 
@@ -1704,6 +1848,82 @@ String string_from_numbers_uint_2(USize const number, U8 const padding) {
     return string;
 }
 
+String string_from_replace_1(String const *const self, char const *const find, char const *const replace) {
+    trace_log_push(LOG_METADATA);
+
+    String const string = string_from_replace_2(self, find, char_length(find), replace, char_length(replace));
+
+    trace_log_pop();
+
+    return string;
+}
+
+String string_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+    error_check_null(LOG_METADATA, "find", (void*) find);
+    error_check_null(LOG_METADATA, "replace", (void*) replace);
+
+    /* Nothing in an empty String can be replaced, and char_new_replace_2 rejects
+     * the nullptr one carries. An empty find pattern is not settled here: it
+     * reaches the replace helper, which answers it with a verbatim copy. */
+    if (self->size == 0) {
+        String const empty = string_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    char *const data = char_new_replace_2(self->data, self->size, find, find_size, replace, replace_size);
+    String buffer = string_init_1();
+
+    if (!memory_empty(data)) {
+#ifdef ARENA_IMPLEMENTATION
+        buffer = _string_adopt(data, char_length(data), nullptr);
+#else
+        buffer = _string_adopt(data, char_length(data));
+#endif // ARENA_IMPLEMENTATION
+    }
+
+    trace_log_pop();
+
+    return buffer;
+}
+
+String string_from_trim(String const *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* Trimming an empty String is empty; char_from_trim_2 rejects the nullptr it
+     * carries. Mirrors str_from_trim - the twins must not disagree on empty. */
+    if (self->size == 0) {
+        String const empty = string_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    char *const data = char_from_trim_2(self->data, self->size);
+    String buffer = string_init_1();
+
+    if (!memory_empty(data)) {
+        USize const length = char_length(data);
+
+        buffer.capacity = length + CHAR_END_CHARACTER;
+        buffer.data = data;
+        buffer.owned = true;
+        buffer.size = length;
+    }
+
+    trace_log_pop();
+
+    return buffer;
+}
+
 USize string_get_capacity(String const *const self) {
     error_check_null(LOG_METADATA, "self", (void*) self);
 
@@ -1742,10 +1962,10 @@ String string_init_2(USize const capacity) {
     string.capacity = capacity;
 
 #ifdef ARENA_IMPLEMENTATION
-    string.data = allocator_borrow(string.capacity, nullptr);
+    string.data = (char*) allocator_borrow(string.capacity, nullptr);
     string.owned = true;
 #else
-    string.data = allocator_borrow(string.capacity);
+    string.data = (char*) allocator_borrow(string.capacity);
     string.owned = true;
 #endif // ARENA_IMPLEMENTATION
 
@@ -1845,82 +2065,6 @@ String string_init_static(char const *const data, USize const data_size) {
     return string;
 }
 
-String string_from_replace_1(String const *const self, char const *const find, char const *const replace) {
-    trace_log_push(LOG_METADATA);
-
-    String const string = string_from_replace_2(self, find, char_length(find), replace, char_length(replace));
-
-    trace_log_pop();
-
-    return string;
-}
-
-String string_from_replace_2(String const *const self, char const *const find, USize const find_size, char const *const replace, USize const replace_size) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "find", (void*) find);
-    error_check_null(LOG_METADATA, "replace", (void*) replace);
-
-    /* Nothing in an empty String can be replaced, and char_new_replace_2 rejects
-     * the nullptr one carries. An empty find pattern is not settled here: it
-     * reaches the replace helper, which answers it with a verbatim copy. */
-    if (self->size == 0) {
-        String const empty = string_init_1();
-
-        trace_log_pop();
-
-        return empty;
-    }
-
-    char *const data = char_new_replace_2(self->data, self->size, find, find_size, replace, replace_size);
-    String buffer = string_init_1();
-
-    if (data != nullptr) {
-#ifdef ARENA_IMPLEMENTATION
-        buffer = _string_adopt(data, char_length(data), nullptr);
-#else
-        buffer = _string_adopt(data, char_length(data));
-#endif // ARENA_IMPLEMENTATION
-    }
-
-    trace_log_pop();
-
-    return buffer;
-}
-
-String string_from_trim(String const *const self) {
-    trace_log_push(LOG_METADATA);
-
-    error_check_null(LOG_METADATA, "self", (void*) self);
-
-    /* Trimming an empty String is empty; char_from_trim_2 rejects the nullptr it
-     * carries. Mirrors str_from_trim - the twins must not disagree on empty. */
-    if (self->size == 0) {
-        String const empty = string_init_1();
-
-        trace_log_pop();
-
-        return empty;
-    }
-
-    char *const data = char_from_trim_2(self->data, self->size);
-    String buffer = string_init_1();
-
-    if (data != nullptr) {
-        USize const length = char_length(data);
-
-        buffer.capacity = length + CHAR_END_CHARACTER;
-        buffer.data = data;
-        buffer.owned = true;
-        buffer.size = length;
-    }
-
-    trace_log_pop();
-
-    return buffer;
-}
-
 String string_join_1(String const *const *const parts, USize const count, char const *const separator) {
     trace_log_push(LOG_METADATA);
 
@@ -1942,7 +2086,7 @@ String string_join_2(String const *const *const parts, USize const count, char c
     /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
     String string = string_init_1();
 
-    for (USize i = 0; i < count; ++i) {
+    for (USize i = 0; i < count; i += 1) {
         error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
 
         if (parts[i]->size > 0) {
@@ -1973,6 +2117,11 @@ void string_lower(String *const self) {
 
 void string_move_1(String *const self, char **const data) {
     trace_log_push(LOG_METADATA);
+
+    /* *data is read by char_length below, so these must run HERE - the _2 body's
+     * checks sit after the deref and the diagnostic pointed at char_length. */
+    error_check_null(LOG_METADATA, "data", (void*) data);
+    error_check_null(LOG_METADATA, "*data", (void*) *data);
 
     string_move_2(self, data, char_length(*data));
 
@@ -2012,13 +2161,19 @@ void string_move_3(String *const self, Str **const data) {
      * was only a VIEW would come out the other side marked owned and its borrowed
      * buffer - an lws payload, a literal - would be released by string_uninit. */
     bool const data_owned = (*data)->owned;
+
 #ifdef ARENA_IMPLEMENTATION
     /* `allocator` does double duty: _string_uninit reads it to release the BUFFER, and
      * string_delete reads it to release the STRUCT. A move therefore cannot simply adopt the
      * source's - that would rewrite where the destination's own struct is believed to
      * live, and string_delete would hand an arena interior pointer to free(). Crossing
-     * allocators is refused instead; within one allocator both readings agree. */
-    error_check_wrong_value(LOG_METADATA, "(*data)->allocator != self->allocator", (*data)->allocator != self->allocator);
+     * allocators is REFUSED, as the header promises - a real no-op leaving both
+     * objects untouched. (An error_check stood here; it aborted.) */
+    if ((*data)->allocator != self->allocator) {
+        trace_log_pop();
+
+        return;
+    }
 #endif // ARENA_IMPLEMENTATION
 
     string_move_2(self, &(*data)->data, (*data)->size);
@@ -2039,17 +2194,24 @@ void string_move_4(String *const self, String **const data) {
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_null(LOG_METADATA, "*data", (void*) *data);
 
-    string_uninit(self);
-
-    /* Ownership transfers with the buffer: moving a view yields a view. */
 #ifdef ARENA_IMPLEMENTATION
     /* `allocator` does double duty: _string_uninit reads it to release the BUFFER, and
      * string_delete reads it to release the STRUCT. A move therefore cannot simply adopt the
      * source's - that would rewrite where the destination's own struct is believed to
      * live, and string_delete would hand an arena interior pointer to free(). Crossing
-     * allocators is refused instead; within one allocator both readings agree. */
-    error_check_wrong_value(LOG_METADATA, "(*data)->allocator != self->allocator", (*data)->allocator != self->allocator);
+     * allocators is REFUSED, as the header promises - checked BEFORE the uninit
+     * below, so a refusal cannot destroy the destination first. (An error_check
+     * stood here, after the uninit: it aborted a half-destroyed pair.) */
+    if ((*data)->allocator != self->allocator) {
+        trace_log_pop();
+
+        return;
+    }
 #endif // ARENA_IMPLEMENTATION
+
+    string_uninit(self);
+
+    /* Ownership transfers with the buffer: moving a view yields a view. */
     self->capacity  = (*data)->capacity;
     self->data      = (*data)->data;
     self->owned     = (*data)->owned;
@@ -2199,9 +2361,17 @@ void string_remove(String *const self, USize const index) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
 
-    for (USize i = index; i + 1 < self->size; ++i) {
+    /* index is data-shaped (a parsed position, an unchecked find result); refuse in
+     * every build. Also covers the empty String, whose size decrement below would
+     * otherwise wrap to USIZE_MAX in an unchecked build. */
+    if (index >= self->size) {
+        trace_log_pop();
+
+        return;
+    }
+
+    for (USize i = index; i + 1 < self->size; i += 1) {
         self->data[i] = self->data[i + 1];
     }
 
@@ -2229,13 +2399,23 @@ void string_repeat(String *const self, USize const count) {
      * trivially (0 never overflows), the copy loop below doesn't run, and the size
      * simply collapses to self->size * 0 == 0, leaving self a valid owned empty
      * String rather than aborting. */
-    error_check_out_of_bound_uint(LOG_METADATA, "count", count, "(USIZE_MAX - CHAR_END_CHARACTER) / self->size", (USIZE_MAX - CHAR_END_CHARACTER) / self->size, "self->size * count + CHAR_END_CHARACTER overflows USize", count > (USIZE_MAX - CHAR_END_CHARACTER) / self->size);
+    error_check_out_of_bound_uint(LOG_METADATA, "count", count, "(USIZE_MAX - CHAR_END_CHARACTER) / self->size", (USIZE_MAX - CHAR_END_CHARACTER) / self->size,
+        "self->size * count + CHAR_END_CHARACTER overflows USize", count > (USIZE_MAX - CHAR_END_CHARACTER) / self->size);
 
     USize const unit = self->size;
 
     string_reserve(self, unit * count + CHAR_END_CHARACTER);
 
-    for (USize i = 1; i < count; ++i) {
+    /* A refused arena leaves capacity unchanged; the copy loop below would then
+     * write unit * count bytes into the old, smaller buffer - on a VIEW that is
+     * the CALLER's adjacent memory. Refuse wholly (the add_2/format shape). */
+    if (unit * count + CHAR_END_CHARACTER > self->capacity) {
+        trace_log_pop();
+
+        return;
+    }
+
+    for (USize i = 1; i < count; i += 1) {
         char_copy_2(self->data + unit * i, self->data, unit);
     }
 
@@ -2258,9 +2438,6 @@ void string_replace_2(String *const self, char const *const data, USize const da
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->capacity", self->capacity, "index >= self->capacity", index >= self->capacity);
-    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "self->capacity - index", self->capacity - index,
-        "data_size > self->capacity - index", data_size > self->capacity - index);
 
     /* Repeated as real control flow because error_check_* compiles away without
      * ERROR_CHECK_ENABLED, and the loop below writes data_size bytes into the
@@ -2279,7 +2456,7 @@ void string_replace_2(String *const self, char const *const data, USize const da
     }
 
     /* Writing 0 bytes is a no-op; the loop below simply doesn't run. */
-    for (USize i = 0; i < data_size; ++i) {
+    for (USize i = 0; i < data_size; i += 1) {
         self->data[index + i] = data[i];
     }
 
@@ -2327,19 +2504,31 @@ void string_reserve(String *const self, USize const capacity) {
          * released - it belongs to the caller. */
         bool const buffer_owned = self->owned;
 
-        self->capacity = capacity;
 #ifdef ARENA_IMPLEMENTATION
-        self->data = allocator_borrow(self->capacity, self->allocator);
+        char *const grown = (char*) allocator_borrow(capacity, self->allocator);
 #else
-        self->data = allocator_borrow(self->capacity);
+        char *const grown = (char*) allocator_borrow(capacity);
 #endif // ARENA_IMPLEMENTATION
+
+        /* Null only from a REFUSED arena. self still holds its old buffer and
+         * capacity untouched, so refusing here leaves the object fully intact -
+         * assigning first (as this code once did) grew capacity, nulled data and
+         * marked it owned before anything could notice. */
+        if (memory_empty(grown)) {
+            trace_log_pop();
+
+            return;
+        }
+
+        self->capacity = capacity;
+        self->data = grown;
         self->owned = true;
 
         if (self->size > 0) {
             char_copy_2(self->data, buffer, self->size);
         }
 
-        if (buffer_owned && buffer != nullptr) {
+        if (buffer_owned && !memory_empty(buffer)) {
 #ifdef ARENA_IMPLEMENTATION
             allocator_release(buffer, self->allocator);
 #else
@@ -2398,19 +2587,29 @@ void string_shrink(String *const self) {
         /* The terminator slot is part of the capacity. Shrinking to exactly self->size
          * left no room for it and copied only self->size bytes, so string_get_data came
          * back unterminated and char_length ran into whatever followed the allocation. */
-        self->capacity = self->size + CHAR_END_CHARACTER;
 #ifdef ARENA_IMPLEMENTATION
-        self->data = allocator_borrow(self->capacity, self->allocator);
+        char *const shrunk = (char*) allocator_borrow(self->size + CHAR_END_CHARACTER, self->allocator);
 #else
-        self->data = allocator_borrow(self->capacity);
+        char *const shrunk = (char*) allocator_borrow(self->size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+        /* Null only from a REFUSED arena; keeping the roomier buffer is a correct
+         * no-op, corrupting the object is not. */
+        if (memory_empty(shrunk)) {
+            trace_log_pop();
+
+            return;
+        }
+
+        self->capacity = self->size + CHAR_END_CHARACTER;
+        self->data = shrunk;
         self->owned = true;
 
         char_copy_2(self->data, buffer, self->size);
 
         self->data[self->size] = '\0';
 
-        if (buffer_owned && buffer != nullptr) {
+        if (buffer_owned && !memory_empty(buffer)) {
 #ifdef ARENA_IMPLEMENTATION
             allocator_release(buffer, self->allocator);
 #else
@@ -2426,9 +2625,31 @@ String string_slice(String const *const self, USize const index) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index >= self->size", index >= self->size);
+    error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index > self->size", index > self->size);
 
+    /* index == size is the tail after the last delimiter - the empty String, a
+     * VALUE (#941 precedent). Also covers the empty source. Only strictly past the
+     * end remains caller error. */
+    if (index >= self->size) {
+#ifdef ARENA_IMPLEMENTATION
+        String const empty = memory_empty(self->allocator) ? string_init_1() : string_alloc_init_1(self->allocator);
+#else
+        String const empty = string_init_1();
+#endif // ARENA_IMPLEMENTATION
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    /* An OWNED copy carrying the source's allocator, mirroring string_slice_range. */
+#ifdef ARENA_IMPLEMENTATION
+    String const string = memory_empty(self->allocator)
+        ? string_init_static(self->data + index, self->size - index)
+        : string_alloc_init_static(self->data + index, self->size - index, self->allocator);
+#else
     String const string = string_init_static(self->data + index, self->size - index);
+#endif // ARENA_IMPLEMENTATION
 
     trace_log_pop();
 
@@ -2439,18 +2660,32 @@ String string_slice_range(String const *const self, USize const from, USize cons
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "from", from, "to", to, "from >= to", from >= to);
+    error_check_out_of_bound_uint(LOG_METADATA, "from", from, "to", to, "from > to", from > to);
     error_check_out_of_bound_uint(LOG_METADATA, "from", from, "self->size", self->size, "from >= self->size", from >= self->size);
     error_check_out_of_bound_uint(LOG_METADATA, "to", to, "self->size", self->size, "to >= self->size", to >= self->size);
 
     USize const buffer_size = to - from + 1;
 #ifdef ARENA_IMPLEMENTATION
-    char *buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER, self->allocator);
+    char *buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, self->allocator);
 #else
-    char *buffer = allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+    char *buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-    for (USize i = 0; i < buffer_size; ++i) {
+    /* Null only from a REFUSED arena; degrade to the empty String carrying the
+     * source's allocator. */
+    if (memory_empty(buffer)) {
+#ifdef ARENA_IMPLEMENTATION
+        String const empty = memory_empty(self->allocator) ? string_init_1() : string_alloc_init_1(self->allocator);
+#else
+        String const empty = string_init_1();
+#endif // ARENA_IMPLEMENTATION
+
+        trace_log_pop();
+
+        return empty;
+    }
+
+    for (USize i = 0; i < buffer_size; i += 1) {
         buffer[i] = self->data[from + i];
     }
 
@@ -2751,14 +2986,19 @@ String string_wrap(String const *const self, USize const width) {
     String result = string_init_1();
 
     if (!string_empty(self)) {
-        char *const wrapped      = char_wrap_2(self->data, self->size, width);
+        char *wrapped            = char_wrap_2(self->data, self->size, width);
         USize const wrapped_size = char_length(wrapped);
 
+        /* Adopt the buffer char_wrap_2 just heap-allocated instead of copying it
+         * into a second allocation and freeing the first (a whole-document copy
+         * saved per call). string_move_2 claims ownership; result.allocator stays
+         * null, so uninit releases via free() - the matched pair. */
         if (wrapped_size > 0) {
-            string_add_last_2(&result, wrapped, wrapped_size);
+            string_move_2(&result, &wrapped, wrapped_size);
         }
-
-        char_delete(wrapped);
+        else {
+            char_delete(wrapped);
+        }
     }
 
     trace_log_pop();

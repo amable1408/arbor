@@ -27,6 +27,8 @@
  *
  * Thread Safety:
  *   - Each thread owns its log state (thread_local Log _log); per-thread operations need no locking.
+ *     Without LOG_THREAD_IMPLEMENTATION the state is a single shared static and the module is
+ *     single-thread-only.
  *   - The shared default config is protected by an internal mutex and initialized once by log_init.
  *     Call log_init from the main thread before spawning workers.
  *   - Thread-default sync is one-shot: a worker copies the default into its own state on first use
@@ -179,7 +181,9 @@ void log_debug_variable_array_str(char const *file, I32 const line, char const *
  * @param element_line Elements to print per line (0 = all on one line).
  * @param verbose      If true, also print the index of each element.
  */
-void log_debug_variable_array_uint(char const *file, I32 const line, char const *function, char const *variable, USize const *const value, USize const size, USize const element_line, bool const verbose);
+void log_debug_variable_array_uint(
+    char const *file, I32 const line, char const *function, char const *variable,
+    USize const *const value, USize const size, USize const element_line, bool const verbose);
 
 /**
  * @brief Log a char variable with source metadata.
@@ -292,6 +296,16 @@ FILE* log_get_stream(void);
 void log_init(LogConfig const config);
 
 /**
+ * @brief Report whether log_init has run (directly, or inherited from the
+ *        thread defaults under LOG_THREAD_IMPLEMENTATION).
+ * @return true once initialized.
+ *
+ * Never exits: this is the query the diagnostic stack itself uses to keep the
+ * abort path out of _log_require_initialized's fail-fast exit.
+ */
+bool log_is_initialized(void);
+
+/**
  * @brief Get whether timestamping is enabled.
  * @return true if timestamps are enabled.
  */
@@ -305,6 +319,7 @@ bool log_is_timestamp_enabled(void);
  *
  * Dropped without any I/O when level > the active threshold.
  */
+CFW_ATTR_PRINTF(2, 3)
 void log_message_1(LogLevel const level, char const *fmt, ...);
 
 /**
@@ -318,6 +333,7 @@ void log_message_1(LogLevel const level, char const *fmt, ...);
  *
  * Dropped without any I/O when level > the active threshold.
  */
+CFW_ATTR_PRINTF(5, 6)
 void log_message_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...);
 
 /**
@@ -331,7 +347,21 @@ void log_message_2(LogLevel const level, char const *file, I32 const line, char 
  *
  * Dropped without any I/O when level > the active threshold.
  */
+CFW_ATTR_PRINTF(5, 6)
 void log_print(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...);
+
+/**
+ * @brief Write a printf-style line verbatim: no header, no metadata, no level
+ *        gate. Honors the configured stream (nullptr = disabled) and mirrors
+ *        into the log buffer.
+ * @param fmt printf-style format string.
+ * @param ... Arguments for the format string.
+ *
+ * The diagnostic stack's escape hatch: tracelog routes its abort-path trace
+ * through this so a disabled stream with a live buffer still captures it.
+ */
+CFW_ATTR_PRINTF(1, 2)
+void log_print_raw(char const *const fmt, ...);
 
 /**
  * @brief Write the current system time to the configured stream and buffer.

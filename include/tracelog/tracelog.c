@@ -2,8 +2,10 @@
  * tracelog.c - Implementation of manual call-stack tracing for the C Libraries Framework
  *
  * Each pushed frame RECORDS its source location; the text is built later, by
- * trace_log_print. Tracing is self-contained: it does not borrow or mutate the log
- * module's buffer or level. Printing writes the stack to the log module's stream.
+ * trace_log_print. Recording is self-contained (push/pop never touch the log
+ * module); printing routes through log_print_raw, reaching the configured
+ * stream and the log buffer alike, with a bare stderr fallback when log_init
+ * was never called.
  *
  * See tracelog.h for API documentation and usage examples.
  */
@@ -17,6 +19,13 @@
  * MARK: - Macros and Constants
  *============================================================================*/
 #define _TRACELOG_FRAME_CAPACITY 64
+#define _TRACELOG_FRAME_FORMAT \
+    "[" CONSOLE_COLOR_BRIGHT_BLUE "TRACE" CONSOLE_FORMAT_RESET "] " \
+    CONSOLE_COLOR_YELLOW       "%s" CONSOLE_FORMAT_RESET " " \
+    CONSOLE_COLOR_GREEN        "%s" CONSOLE_FORMAT_RESET ":" \
+    CONSOLE_COLOR_BRIGHT_WHITE "%d" CONSOLE_FORMAT_RESET "\n"
+#define _TRACELOG_TRUNCATED_FORMAT \
+    "[" CONSOLE_COLOR_RED "TRACE TRUNCATED" CONSOLE_FORMAT_RESET "] %llu deeper frame(s) not recorded\n"
 
 /*==============================================================================
  * MARK: - Type Definitions
@@ -101,27 +110,34 @@ void trace_log_pop(void) {
 
 void trace_log_print(void) {
 #ifdef TRACELOG_ENABLED
-    FILE *const stream = log_get_stream();
-
-    if (stream == nullptr) {
-        return;
-    }
+    // The abort path must not die inside its own diagnostics: log's gated
+    // entry points exit(1) when log_init was never called, which swallowed the
+    // trace AND the abort (error.c prints the trace first). Uninitialized
+    // programs fall back to a bare stderr write; an initialized log routes
+    // every frame through log_print_raw, which honors a deliberately disabled
+    // stream AND mirrors into the log buffer - so an operator capturing
+    // diagnostics buffer-only no longer loses the trace.
+    bool const routed = log_is_initialized();
 
     for (USize index = 0; index < _trace_log.size; index += 1) {
-        fprintf(stream,
-            "[" CONSOLE_COLOR_BRIGHT_BLUE "TRACE" CONSOLE_FORMAT_RESET "] "
-            CONSOLE_COLOR_YELLOW       "%s" CONSOLE_FORMAT_RESET " "
-            CONSOLE_COLOR_GREEN        "%s" CONSOLE_FORMAT_RESET ":"
-            CONSOLE_COLOR_BRIGHT_WHITE "%d" CONSOLE_FORMAT_RESET "\n",
-            _trace_log.frames[index].function, _trace_log.frames[index].file, _trace_log.frames[index].line);
+        if (routed) {
+            log_print_raw(_TRACELOG_FRAME_FORMAT, _trace_log.frames[index].function, _trace_log.frames[index].file, _trace_log.frames[index].line);
+        }
+        else {
+            fprintf(stderr, _TRACELOG_FRAME_FORMAT, _trace_log.frames[index].function, _trace_log.frames[index].file, _trace_log.frames[index].line);
+        }
     }
 
     // Reported as an EXTRA line rather than by overwriting the deepest frame,
     // which is what the previous version did - so a truncated stack used to lose
     // the innermost call it recorded, the one nearest whatever went wrong.
     if (_trace_log.overflow > 0) {
-        fprintf(stream, "[" CONSOLE_COLOR_RED "TRACE TRUNCATED" CONSOLE_FORMAT_RESET "] %llu deeper frame(s) not recorded\n",
-            (unsigned long long) _trace_log.overflow);
+        if (routed) {
+            log_print_raw(_TRACELOG_TRUNCATED_FORMAT, (unsigned long long) _trace_log.overflow);
+        }
+        else {
+            fprintf(stderr, _TRACELOG_TRUNCATED_FORMAT, (unsigned long long) _trace_log.overflow);
+        }
     }
 #endif // TRACELOG_ENABLED
 }

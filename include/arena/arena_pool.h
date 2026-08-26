@@ -29,7 +29,7 @@
  *   Allocation and free scan the free list, which is linear in the block count.
  *
  * Dependencies:
- *   - <util/memory/memory.h> for allocation and the framework types.
+ *   - <memory/memory.h> for allocation and the framework types.
  *
  * See arena_pool.c for implementation details.
  */
@@ -41,7 +41,7 @@
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/memory/memory.h>
+#include <memory/memory.h>
 
 /*==============================================================================
  * MARK: - Types
@@ -63,6 +63,16 @@ typedef struct ArenaPool ArenaPool;
  * @return Pointer to allocated memory, or nullptr on failure.
  */
 void* arena_pool_alloc(ArenaPool *const self, USize const block_count);
+
+/**
+ * @brief BYTE-denominated aborting allocation: ceil(byte_count / block size) blocks.
+ *        The Arena facade's adapter, so the facade means bytes for every arena type;
+ *        direct callers use the block-denominated arena_pool_alloc.
+ * @param self Pool arena.
+ * @param byte_count Bytes requested (rounded up to whole blocks).
+ * @return Block-aligned buffer; aborts on exhaustion like arena_pool_alloc.
+ */
+void* arena_pool_alloc_bytes(ArenaPool *const self, USize const byte_count);
 
 /**
  * @brief Delete the pool and free all memory.
@@ -104,5 +114,14 @@ ArenaPool* arena_pool_new(USize const block_size, USize const block_count);
  * @return Pointer to the first block, or nullptr when it cannot be satisfied.
  */
 void* arena_pool_try_alloc(ArenaPool *const self, USize const block_count);
+
+/**
+ * @brief BYTE-denominated recovering allocation: ceil(byte_count / block size) blocks.
+ *        See arena_pool_alloc_bytes; nullptr on refusal, never aborts.
+ * @param self Pool arena.
+ * @param byte_count Bytes requested (rounded up to whole blocks).
+ * @return Block-aligned buffer, or nullptr.
+ */
+void* arena_pool_try_alloc_bytes(ArenaPool *const self, USize const byte_count);
 
 #endif // ARENA_POOL_H

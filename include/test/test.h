@@ -3,7 +3,7 @@
  *
  * Features:
  *   - Jest-like suite, case, section, and summary output
- *   - Boolean, numeric, pointer, string, and data assertions
+ *   - Boolean, numeric, pointer, and string assertions
  *   - API coverage counters
  *   - Elapsed timing
  *
@@ -19,8 +19,18 @@
  *   @endcode
  *
  * Error Handling:
- *   - Null test handles are checked by implementation functions.
- *   - Failed assertions are counted and reported.
+ *   - Null test handles abort via error_check_null under ERROR_CHECK_ENABLED
+ *     (without it, a null handle is a plain null dereference).
+ *   - Failed assertions are counted and reported; they never abort.
+ *   - test_uninit FAILS a run that recorded zero assertions and zero API
+ *     coverage (the vacuous-pass guard): green requires something to have run.
+ *   - test_uninit also FAILS a run with any suite, case, or section still open
+ *     (the unbalanced-scope guard): an end call that never ran means the pass
+ *     bookkeeping is incomplete.
+ *   - Works without log_init: harness output falls back to stdout. With an
+ *     initialized log, the configured stream is honored - including a
+ *     deliberately disabled (nullptr) stream, which silences the output while
+ *     counters and the exit code keep working.
  *
  * Thread Safety:
  *   - Not thread-safe. One Test instance is intended per runner.
@@ -32,7 +42,9 @@
  *   - O(1) per assertion.
  *
  * Dependencies:
- *   - <types.h>
+ *   - <error/error.h> (chains tracelog -> log -> the standard headers used
+ *     here); the assertion family calls error_check_null and traces via
+ *     trace_log_push/pop.
  */
 #ifndef TEST_H
 #define TEST_H
@@ -40,7 +52,7 @@
 /*==============================================================================
  * MARK: - Includes
  *============================================================================*/
-#include <tracelog/tracelog.h>
+#include <error/error.h> // chains tracelog.h; test.c's error_check_* need it directly (thread.h no longer smuggles it in)
 
 /*==============================================================================
  * MARK: - Types
@@ -73,6 +85,9 @@ typedef struct {
     U64         section_started_at;
     U64         started_at;
     U64         suite_started_at;
+    bool        case_open;
+    bool        section_open;
+    bool        suite_open;
     bool        verbose;
 } Test;
 
@@ -93,8 +108,6 @@ void test_case_end(Test *const self);
 
 bool test_expect_bool(Test *const self, char const *const name, bool const expected, bool const actual);
 
-bool test_expect_data_contains(Test *const self, char const *const name, char const *const data, char const *const search);
-
 bool test_expect_f(Test *const self, char const *const name, FSize const expected, FSize const actual, FSize const tolerance);
 
 bool test_expect_false(Test *const self, char const *const name, bool const actual);
@@ -106,6 +119,8 @@ bool test_expect_not_null(Test *const self, char const *const name, void const *
 bool test_expect_null(Test *const self, char const *const name, void const *const actual);
 
 bool test_expect_string(Test *const self, char const *const name, char const *const expected, char const *const actual);
+
+bool test_expect_string_contains(Test *const self, char const *const name, char const *const text, char const *const search);
 
 bool test_expect_true(Test *const self, char const *const name, bool const actual);
 

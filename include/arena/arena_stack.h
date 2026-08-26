@@ -29,7 +29,7 @@
  *   Allocation and free are O(1).
  *
  * Dependencies:
- *   - <util/memory/memory.h> for allocation and the framework types.
+ *   - <memory/memory.h> for allocation and the framework types.
  *
  * See arena_stack.c for implementation details.
  */
@@ -41,7 +41,7 @@
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/memory/memory.h>
+#include <memory/memory.h>
 
 /*==============================================================================
  * MARK: - Constants
@@ -97,6 +97,10 @@ bool arena_stack_empty(ArenaStack const *const self);
  *       cast a one-parameter function to the two-parameter pointer type - undefined
  *       behaviour, and the discarded pointer meant an out-of-order release silently
  *       popped an unrelated live block.
+ * @note CAVEAT: after a pop the same address is handed to the NEXT allocation,
+ *       so a stale second release of an old pointer can match the new owner's
+ *       block exactly - it pops and zeroes a LIVE block. Out-of-order releases
+ *       are refused; same-address reuse cannot be.
  */
 void arena_stack_free(ArenaStack *const self, void *const buffer);
 

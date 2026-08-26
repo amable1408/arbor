@@ -27,19 +27,19 @@
  *   Dispatch is a single branch plus the backing allocator's own cost.
  *
  * Dependencies:
- *   - <util/arena/arena.h> for the Arena interface and framework types.
+ *   - <arena/arena.h> for the Arena interface and framework types.
  *
  * See allocator.c for implementation details.
  */
 
-#ifndef UTIL_ALLOCATOR_ALLOCATOR_H
-#define UTIL_ALLOCATOR_ALLOCATOR_H
+#ifndef ALLOCATOR_ALLOCATOR_H
+#define ALLOCATOR_ALLOCATOR_H
 
 /*==============================================================================
  * MARK: - Includes
  *============================================================================*/
 
-#include <util/arena/arena.h>
+#include <arena/arena.h>
 
 /*==============================================================================
  * MARK: - API
@@ -51,6 +51,9 @@
  * @param byte_count Number of bytes to allocate.
  * @param allocator Arena pointer (optional, can be nullptr for heap).
  * @return Pointer to allocated memory, or nullptr on failure.
+ * @note A null HANDLER - the shape a refused arena_init_* leaves behind - is
+ *       treated exactly like a null hook: borrow returns nullptr, release is a
+ *       no-op, nothing aborts.
  */
 void* allocator_borrow(USize const byte_count, Arena *const allocator);
 #else
@@ -89,4 +92,4 @@ void* allocator_try_borrow(USize const byte_count, Arena *const allocator);
 void* allocator_try_borrow(USize const byte_count);
 #endif // ARENA_IMPLEMENTATION
 
-#endif // UTIL_ALLOCATOR_ALLOCATOR_H
+#endif // ALLOCATOR_ALLOCATOR_H

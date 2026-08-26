@@ -33,10 +33,9 @@
 #ifndef MATH_SCALAR_H
 #define MATH_SCALAR_H
 
-// Local edit (standalone arbor bundle) - concrete headers instead of CFW's <math/types.h>
-// umbrella, which would pull in the SIMD/cglm math stack. See "Dependencies" above.
 #include <math.h>
 #include <stdlib.h>
+
 #include <types.h>
 #include <error/error.h>
 

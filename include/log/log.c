@@ -19,9 +19,14 @@
  * See log.h for API documentation and usage examples.
  */
 
+/*==============================================================================
+ * MARK: - Includes
+ *============================================================================*/
 #include <log/log.h>
 
-// === Type Definitions ===
+/*==============================================================================
+ * MARK: - Type Definitions
+ *============================================================================*/
 typedef struct {
     bool     autoflush;
     char     *buffer;
@@ -34,14 +39,22 @@ typedef struct {
     bool     timestamp_enabled;
 } Log;
 
-// === Macros and Constants (alphabetized) ===
-#define _LOG_OUT_STREAM(s) ((s) == nullptr ? stdout : (s))
+/*==============================================================================
+ * MARK: - Macros and Constants (alphabetized)
+ *============================================================================*/
+#define _LOG_LINE_BUFFER_SIZE 8192
+#define _LOG_TIMESTAMP_BUFFER_SIZE 32
 
-// === Static/Internal Variables ===
+/*==============================================================================
+ * MARK: - Static/Internal Variables
+ *============================================================================*/
 #ifdef LOG_THREAD_IMPLEMENTATION
-thread_local    Log         _log                            = DEFAULT_INITIALIZATION;
-thread_local    time_t      _log_cached_time                = 0;
-thread_local    char        _log_cached_time_buffer[32]     = DEFAULT_INITIALIZATION;
+static thread_local Log    _log             = DEFAULT_INITIALIZATION;
+static thread_local time_t _log_cached_time = 0;
+static thread_local char   _log_cached_time_buffer[_LOG_TIMESTAMP_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
+static thread_local char   _log_line_buffer[_LOG_LINE_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
+static thread_local USize  _log_line_size   = 0;
+
 static          Log         _log_default                    = DEFAULT_INITIALIZATION;
 static          ThreadMutex _log_default_mutex              = DEFAULT_INITIALIZATION;
 static          bool        _log_default_mutex_initialized  = false;  // plain bool — log_init is single-threaded
@@ -49,10 +62,15 @@ static _Atomic  bool        _log_default_ready              = false;       // cr
 #else
 static Log      _log                        = DEFAULT_INITIALIZATION;
 static time_t   _log_cached_time            = 0;
-static char     _log_cached_time_buffer[32] = DEFAULT_INITIALIZATION;
+static char     _log_cached_time_buffer[_LOG_TIMESTAMP_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
+static char     _log_line_buffer[_LOG_LINE_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
+static USize    _log_line_size              = 0;
 #endif // LOG_THREAD_IMPLEMENTATION
 
-// === Static/Internal Functions ===
+/*==============================================================================
+ * MARK: - Static/Internal Functions
+ *============================================================================*/
+CFW_ATTR_PRINTF(1, 0)
 static void _log_buffer_vadd(char const *const fmt, va_list args) {
     if (_log.buffer == nullptr || _log.buffer_size >= _log.buffer_capacity) {
         return;
@@ -65,8 +83,14 @@ static void _log_buffer_vadd(char const *const fmt, va_list args) {
         USize const safe = (USize) written;
         _log.buffer_size += safe < remaining ? safe : remaining - 1;
     }
+    else {
+        // A failed vsnprintf leaves the tail unspecified; restore the
+        // terminator so later "%s" reads stop where the valid content does.
+        _log.buffer[_log.buffer_size] = '\0';
+    }
 }
 
+CFW_ATTR_PRINTF(1, 2)
 static void _log_buffer_add(char const *const fmt, ...) {
     va_list args = DEFAULT_INITIALIZATION;
 
@@ -75,19 +99,61 @@ static void _log_buffer_add(char const *const fmt, ...) {
     va_end(args);
 }
 
-static void _log_write(char const *const fmt, ...) {
+// One log line used to be up to six separate stream writes (header, metadata,
+// payload fragments), and stdio locks per CALL, not per line - so concurrent
+// threads sheared each other's lines mid-message exactly when a loaded server
+// most needed readable diagnostics. Every emitter now assembles its full line
+// (or debug block) here and commits it with a single fwrite; per-call stdio
+// locking then gives whole-line atomicity for free. Output past
+// _LOG_LINE_BUFFER_SIZE truncates (vsnprintf semantics) - a documented cap,
+// not a corruption.
+static void _log_line_reset(void) {
+    _log_line_size      = 0;
+    _log_line_buffer[0] = '\0';
+}
+
+CFW_ATTR_PRINTF(1, 0)
+static void _log_line_vaddf(char const *const fmt, va_list args) {
+    if (_log_line_size >= _LOG_LINE_BUFFER_SIZE - 1) {
+        return;
+    }
+
+    USize   const remaining = _LOG_LINE_BUFFER_SIZE - _log_line_size;
+    I32     const written   = (I32) vsnprintf(_log_line_buffer + _log_line_size, remaining, fmt, args);
+
+    if (written > 0) {
+        USize const safe = (USize) written;
+        _log_line_size += safe < remaining ? safe : remaining - 1;
+    }
+    else {
+        // Same terminator restoration as _log_buffer_vadd, same reason.
+        _log_line_buffer[_log_line_size] = '\0';
+    }
+}
+
+CFW_ATTR_PRINTF(1, 2)
+static void _log_line_addf(char const *const fmt, ...) {
     va_list args = DEFAULT_INITIALIZATION;
 
     va_start(args, fmt);
-
-    va_list stream_args = DEFAULT_INITIALIZATION;
-
-    va_copy(stream_args, args);
-    vfprintf(_LOG_OUT_STREAM(_log.stream), fmt, stream_args);
-    va_end(stream_args);
-
-    _log_buffer_vadd(fmt, args);
+    _log_line_vaddf(fmt, args);
     va_end(args);
+}
+
+static void _log_line_commit(void) {
+    // nullptr stream means stream output is DISABLED (log.h contract); the
+    // buffer mirror below still records.
+    if (_log.stream != nullptr) {
+        fwrite(_log_line_buffer, 1, _log_line_size, _log.stream);
+
+        if (_log.autoflush) {
+            fflush(_log.stream);
+        }
+    }
+
+    if (_log.buffer != nullptr) {
+        _log_buffer_add("%s", _log_line_buffer);
+    }
 }
 
 static void _log_header(LogLevel const level);
@@ -99,7 +165,12 @@ static void _log_sync_thread_default(void) {
         return;
     }
 
-    thread_mutex_lock(&_log_default_mutex);
+    // A failed lock (e.g. EINVAL after log_uninit destroyed the mutex on
+    // POSIX) must not copy half-torn defaults - return without copying and
+    // without unlocking a lock this thread does not hold.
+    if (result_is_error(thread_mutex_lock(&_log_default_mutex))) {
+        return;
+    }
 
     _log.autoflush         = _log_default.autoflush;
     _log.initialized       = true;
@@ -123,9 +194,11 @@ static void _log_require_initialized(void) {
         _log.stream            = stderr;
         _log.timestamp_enabled = true;
 
+        _log_line_reset();
         _log_header(LOG_LEVEL_ERROR);
         _log_metadata(LOG_METADATA);
-        fprintf(stderr, "[WRONG_VALUE] > log_initialized > %d\n", _log.initialized);
+        _log_line_addf("[WRONG_VALUE] > log_initialized > %d\n", _log.initialized);
+        _log_line_commit();
 
         exit(EXIT_FAILURE);
     }
@@ -167,51 +240,28 @@ static void _log_header(LogLevel const level) {
         case LOG_LEVEL_DEBUG: { level_str = "[DEBUG]"; color = CONSOLE_COLOR_CYAN;   break; }
     }
 
-    if (_log.stream != nullptr) {
 #ifdef LOG_THREAD_IMPLEMENTATION
-        fprintf(_LOG_OUT_STREAM(_log.stream),
-            "[" CONSOLE_COLOR_MAGENTA "%.5ld" CONSOLE_FORMAT_RESET "] ",
-            (long) thread_id);
+    _log_line_addf(
+        "[" CONSOLE_COLOR_MAGENTA "%.5ld" CONSOLE_FORMAT_RESET "] ",
+        (long) thread_id);
 #endif // LOG_THREAD_IMPLEMENTATION
-        fprintf(_LOG_OUT_STREAM(_log.stream),
-            CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, time_str);
-        fprintf(_LOG_OUT_STREAM(_log.stream), "%s%s %s", color, level_str, CONSOLE_FORMAT_RESET);
-    }
-
-    if (_log.buffer != nullptr) {
-#ifdef LOG_THREAD_IMPLEMENTATION
-        _log_buffer_add(
-            "[" CONSOLE_COLOR_MAGENTA "%.5ld" CONSOLE_FORMAT_RESET "] ",
-            (long) thread_id);
-#endif // LOG_THREAD_IMPLEMENTATION
-        _log_buffer_add(CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, time_str);
-        _log_buffer_add("%s%s %s", color, level_str, CONSOLE_FORMAT_RESET);
-    }
+    _log_line_addf(CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, time_str);
+    _log_line_addf("%s%s %s", color, level_str, CONSOLE_FORMAT_RESET);
 }
 
 static void _log_metadata(char const *file, I32 const line, char const *function) {
-    if (_log.stream != nullptr) {
-        fprintf(_LOG_OUT_STREAM(_log.stream),
-                CONSOLE_COLOR_GREEN         "%s"    CONSOLE_FORMAT_RESET
-                CONSOLE_COLOR_BRIGHT_WHITE  ":%.5d" CONSOLE_FORMAT_RESET " "
-                                            "<"                          " "
-                CONSOLE_COLOR_YELLOW        "%s"    CONSOLE_FORMAT_RESET " "
-                                            "<"                          " ",
-                file, line, function);
-    }
-
-    if (_log.buffer != nullptr) {
-        _log_buffer_add(
-                CONSOLE_COLOR_GREEN         "%s"    CONSOLE_FORMAT_RESET
-                CONSOLE_COLOR_BRIGHT_WHITE  ":%.5d" CONSOLE_FORMAT_RESET " "
-                                            "<"                          " "
-                CONSOLE_COLOR_YELLOW        "%s"    CONSOLE_FORMAT_RESET " "
-                                            "<"                          " ",
-                file, line, function);
-    }
+    _log_line_addf(
+            CONSOLE_COLOR_GREEN         "%s"    CONSOLE_FORMAT_RESET
+            CONSOLE_COLOR_BRIGHT_WHITE  ":%.5d" CONSOLE_FORMAT_RESET " "
+                                        "<"                          " "
+            CONSOLE_COLOR_YELLOW        "%s"    CONSOLE_FORMAT_RESET " "
+                                        "<"                          " ",
+            file != nullptr ? file : "(null)", line, function != nullptr ? function : "(null)");
 }
 
-// === Public API ===
+/*==============================================================================
+ * MARK: - Public API
+ *============================================================================*/
 void log_buffer_clear(void) {
     _log_require_initialized();
 
@@ -225,15 +275,14 @@ void log_debug_step(char const *file, I32 const line, char const *function) {
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write("[STEP] > " CONSOLE_COLOR_BLUE "%llu\n" CONSOLE_FORMAT_RESET,
-            _log.debug_step_counter);
+        _log_line_addf("[STEP] > " CONSOLE_COLOR_BLUE "%llu\n" CONSOLE_FORMAT_RESET,
+            (unsigned long long) _log.debug_step_counter);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
 
         _log.debug_step_counter += 1;
     }
@@ -242,108 +291,119 @@ void log_debug_step(char const *file, I32 const line, char const *function) {
 void log_debug_variable_array_char(char const *file, I32 const line, char const *function, char const *variable, char const *const value, USize const size, bool const verbose) {
     _log_require_initialized();
 
+    if (value == nullptr) {
+        return;
+    }
+
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             "[" CONSOLE_COLOR_BRIGHT_WHITE "%s"     CONSOLE_FORMAT_RESET "] > "
                 CONSOLE_COLOR_MAGENTA      "%llu\n" CONSOLE_FORMAT_RESET "{\n\t",
-            variable, size);
+            variable != nullptr ? variable : "(null)", (unsigned long long) size);
 
-        for (USize i = 0; i < size; ++i) {
+        for (USize i = 0; i < size; i += 1) {
             if (verbose) {
-                _log_write("[%3llu] = %3d -> ", i, value[i]);
+                _log_line_addf("[%3llu] = %3d -> ", (unsigned long long) i, value[i]);
             }
 
             switch (value[i]) {
-                case '\0': { _log_write("\\0");          break; }
-                case '\n': { _log_write("\\n");          break; }
-                case '\t': { _log_write("\\t");          break; }
-                case '\r': { _log_write("\\r");          break; }
-                default:   { _log_write("%c", value[i]); break; }
+                case '\0': { _log_line_addf("\\0");          break; }
+                case '\n': { _log_line_addf("\\n");          break; }
+                case '\t': { _log_line_addf("\\t");          break; }
+                case '\r': { _log_line_addf("\\r");          break; }
+                default:   { _log_line_addf("%c", value[i]); break; }
             }
 
             if (i + 1 < size) {
-                _log_write(",\n\t");
+                _log_line_addf(",\n\t");
             }
         }
 
-        _log_write("\n}\n");
+        _log_line_addf("\n}\n");
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
 void log_debug_variable_array_str(char const *file, I32 const line, char const *function, char const *variable, char const *const *const value, USize const size, bool const verbose) {
     _log_require_initialized();
 
+    if (value == nullptr) {
+        return;
+    }
+
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             "[" CONSOLE_COLOR_BRIGHT_WHITE "%s"     CONSOLE_FORMAT_RESET "] "
                 CONSOLE_COLOR_MAGENTA      "%llu\n" CONSOLE_FORMAT_RESET "{\n\t",
-            variable, size);
+            variable != nullptr ? variable : "(null)", (unsigned long long) size);
 
-        for (USize i = 0; i < size; ++i) {
+        for (USize i = 0; i < size; i += 1) {
             if (verbose) {
-                _log_write("[%3llu] = ", i);
+                _log_line_addf("[%3llu] = ", (unsigned long long) i);
             }
 
-            _log_write("%s", value[i] != nullptr ? value[i] : "(null)");
+            _log_line_addf("%s", value[i] != nullptr ? value[i] : "(null)");
 
             if (i + 1 < size) {
-                _log_write(",\n\t");
+                _log_line_addf(",\n\t");
             }
         }
 
-        _log_write("\n}\n");
+        _log_line_addf("\n}\n");
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
-void log_debug_variable_array_uint(char const *file, I32 const line, char const *function, char const *variable, USize const *const value, USize const size, USize const element_line, bool const verbose) {
+void log_debug_variable_array_uint(
+    char const *file, I32 const line, char const *function, char const *variable,
+    USize const *const value, USize const size, USize const element_line, bool const verbose) {
     _log_require_initialized();
+
+    if (value == nullptr) {
+        return;
+    }
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
         USize const effective_line = element_line > 0 ? element_line : size;
 
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             "[" CONSOLE_COLOR_BRIGHT_WHITE "%s"     CONSOLE_FORMAT_RESET "] "
                 CONSOLE_COLOR_MAGENTA      "%llu\n" CONSOLE_FORMAT_RESET "{\n\t",
-            variable, size);
+            variable != nullptr ? variable : "(null)", (unsigned long long) size);
 
-        for (USize i = 0; i < size; ++i) {
+        for (USize i = 0; i < size; i += 1) {
             if (verbose) {
-                _log_write("[%3llu] = ", i);
+                _log_line_addf("[%3llu] = ", (unsigned long long) i);
             }
 
-            _log_write("%3llu", value[i]);
+            _log_line_addf("%3llu", (unsigned long long) value[i]);
 
             if (i + 1 < size) {
-                _log_write(", ");
+                _log_line_addf(", ");
             }
 
             if ((i + 1) % effective_line == 0) {
-                _log_write("\n\t");
+                _log_line_addf("\n\t");
             }
         }
 
-        _log_write("\r}\n");
+        _log_line_addf("\r}\n");
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -351,10 +411,11 @@ void log_debug_variable_char(char const *file, I32 const line, char const *funct
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
                 CONSOLE_COLOR_BRIGHT_RED   "["    CONSOLE_FORMAT_RESET
                 CONSOLE_COLOR_BRIGHT_WHITE "%s"   CONSOLE_FORMAT_RESET
                 CONSOLE_COLOR_BRIGHT_RED   "]"    CONSOLE_FORMAT_RESET
@@ -362,11 +423,9 @@ void log_debug_variable_char(char const *file, I32 const line, char const *funct
                 CONSOLE_COLOR_MAGENTA      "%c"   CONSOLE_FORMAT_RESET
                                            " : "
                 CONSOLE_COLOR_MAGENTA      "%d\n" CONSOLE_FORMAT_RESET,
-            variable, value, value);
+            variable != nullptr ? variable : "(null)", value, value);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -374,20 +433,19 @@ void log_debug_variable_float(char const *file, I32 const line, char const *func
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             CONSOLE_COLOR_BRIGHT_RED   "["    CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_WHITE "%s"   CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_RED   "]"    CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%f\n" CONSOLE_FORMAT_RESET,
-            variable, value);
+            variable != nullptr ? variable : "(null)", value);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -395,20 +453,19 @@ void log_debug_variable_int(char const *file, I32 const line, char const *functi
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             CONSOLE_COLOR_BRIGHT_RED   "["      CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_WHITE "%s"     CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_RED   "]"      CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%lld\n" CONSOLE_FORMAT_RESET,
-            variable, value);
+            variable != nullptr ? variable : "(null)", (long long) value);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -416,20 +473,19 @@ void log_debug_variable_ptr(char const *file, I32 const line, char const *functi
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
                 CONSOLE_COLOR_BRIGHT_RED   "["    CONSOLE_FORMAT_RESET
                 CONSOLE_COLOR_BRIGHT_WHITE "%s"   CONSOLE_FORMAT_RESET
                 CONSOLE_COLOR_BRIGHT_RED   "]"    CONSOLE_FORMAT_RESET
                                            " -> "
                 CONSOLE_COLOR_MAGENTA      "%p\n" CONSOLE_FORMAT_RESET,
-            variable, (void*) value);
+            variable != nullptr ? variable : "(null)", (void*) value);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -437,20 +493,19 @@ void log_debug_variable_str_1(char const *file, I32 const line, char const *func
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             CONSOLE_COLOR_BRIGHT_RED   "["    CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_WHITE "%s"   CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_RED   "]"    CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%s\n" CONSOLE_FORMAT_RESET,
-            variable, value != nullptr ? value : "(null)");
+            variable != nullptr ? variable : "(null)", value != nullptr ? value : "(null)");
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -458,22 +513,21 @@ void log_debug_variable_str_2(char const *file, I32 const line, char const *func
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
         USize const clamped_size = value_size <= (USize) INT_MAX ? value_size : (USize) INT_MAX;
 
-        _log_write(
+        _log_line_addf(
             CONSOLE_COLOR_BRIGHT_RED   "["       CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_WHITE "%s"      CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_RED   "]"       CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%.*s\n"  CONSOLE_FORMAT_RESET,
-            variable, (int) clamped_size, value != nullptr ? value : "");
+            variable != nullptr ? variable : "(null)", (int) clamped_size, value != nullptr ? value : "");
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -481,20 +535,19 @@ void log_debug_variable_uint(char const *file, I32 const line, char const *funct
     _log_require_initialized();
 
     if (_log.level >= LOG_LEVEL_DEBUG) {
+        _log_line_reset();
         _log_header(LOG_LEVEL_DEBUG);
         _log_metadata(file, line, function);
 
-        _log_write(
+        _log_line_addf(
             CONSOLE_COLOR_BRIGHT_RED   "["      CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_WHITE "%s"     CONSOLE_FORMAT_RESET
             CONSOLE_COLOR_BRIGHT_RED   "]"      CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%llu\n" CONSOLE_FORMAT_RESET,
-            variable, value);
+            variable != nullptr ? variable : "(null)", (unsigned long long) value);
 
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
+        _log_line_commit();
     }
 }
 
@@ -538,11 +591,20 @@ void log_init(LogConfig const config) {
 
 #ifdef LOG_THREAD_IMPLEMENTATION
     if (!_log_default_mutex_initialized) {
-        thread_mutex_init(&_log_default_mutex);
+        // Without the mutex the shared defaults cannot be published safely.
+        // This thread still logs (its own _log is configured above); workers
+        // simply never see _log_default_ready and take the fail-fast path.
+        if (result_is_error(thread_mutex_init(&_log_default_mutex))) {
+            return;
+        }
+
         _log_default_mutex_initialized = true;
     }
 
-    thread_mutex_lock(&_log_default_mutex);
+    if (result_is_error(thread_mutex_lock(&_log_default_mutex))) {
+        return;
+    }
+
     _log_default.autoflush         = _log.autoflush;
     _log_default.initialized       = true;
     _log_default.level             = _log.level;
@@ -552,6 +614,12 @@ void log_init(LogConfig const config) {
 
     atomic_store(&_log_default_ready, true);
 #endif // LOG_THREAD_IMPLEMENTATION
+}
+
+bool log_is_initialized(void) {
+    _log_sync_thread_default();
+
+    return _log.initialized;
 }
 
 bool log_is_timestamp_enabled(void) {
@@ -567,25 +635,16 @@ void log_message_1(LogLevel const level, char const *fmt, ...) {
         return;
     }
 
+    _log_line_reset();
     _log_header(level);
 
     va_list args = DEFAULT_INITIALIZATION;
+
     va_start(args, fmt);
-
-    if (_log.stream != nullptr) {
-        va_list stream_args = DEFAULT_INITIALIZATION;
-        va_copy(stream_args, args);
-        vfprintf(_LOG_OUT_STREAM(_log.stream), fmt, stream_args);
-        va_end(stream_args);
-
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
-    }
-
-    _log_buffer_vadd(fmt, args);
-
+    _log_line_vaddf(fmt, args);
     va_end(args);
+
+    _log_line_commit();
 }
 
 void log_message_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...) {
@@ -595,26 +654,17 @@ void log_message_2(LogLevel const level, char const *file, I32 const line, char 
         return;
     }
 
+    _log_line_reset();
     _log_header(level);
     _log_metadata(file, line, function);
 
     va_list args = DEFAULT_INITIALIZATION;
+
     va_start(args, fmt);
-
-    if (_log.stream != nullptr) {
-        va_list stream_args = DEFAULT_INITIALIZATION;
-        va_copy(stream_args, args);
-        vfprintf(_LOG_OUT_STREAM(_log.stream), fmt, stream_args);
-        va_end(stream_args);
-
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
-    }
-
-    _log_buffer_vadd(fmt, args);
-
+    _log_line_vaddf(fmt, args);
     va_end(args);
+
+    _log_line_commit();
 }
 
 void log_print(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...) {
@@ -624,28 +674,32 @@ void log_print(LogLevel const level, char const *file, I32 const line, char cons
         return;
     }
 
+    _log_line_reset();
     _log_header(level);
     _log_metadata(file, line, function);
 
     va_list args = DEFAULT_INITIALIZATION;
+
     va_start(args, fmt);
-
-    if (_log.stream != nullptr) {
-        va_list stream_args = DEFAULT_INITIALIZATION;
-        va_copy(stream_args, args);
-        vfprintf(_LOG_OUT_STREAM(_log.stream), fmt, stream_args);
-        fputc('\n', _LOG_OUT_STREAM(_log.stream));
-        va_end(stream_args);
-
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
-    }
-
-    _log_buffer_vadd(fmt, args);
-    _log_buffer_add("\n");
-
+    _log_line_vaddf(fmt, args);
     va_end(args);
+
+    _log_line_addf("\n");
+    _log_line_commit();
+}
+
+void log_print_raw(char const *const fmt, ...) {
+    _log_require_initialized();
+
+    _log_line_reset();
+
+    va_list args = DEFAULT_INITIALIZATION;
+
+    va_start(args, fmt);
+    _log_line_vaddf(fmt, args);
+    va_end(args);
+
+    _log_line_commit();
 }
 
 void log_print_time(void) {
@@ -659,22 +713,13 @@ void log_print_time(void) {
     localtime_r(&time_now, &time_info);
 #endif
 
-    char buffer[32] = DEFAULT_INITIALIZATION;
+    char buffer[_LOG_TIMESTAMP_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
     strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S ", &time_info);
 
-    if (_log.stream != nullptr) {
-        fprintf(_LOG_OUT_STREAM(_log.stream),
-            CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, buffer);
-
-        if (_log.autoflush) {
-            fflush(_LOG_OUT_STREAM(_log.stream));
-        }
-    }
-
-    if (_log.buffer != nullptr) {
-        _log_buffer_add(CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, buffer);
-    }
+    _log_line_reset();
+    _log_line_addf(CONSOLE_COLOR_BRIGHT_WHITE "%s" CONSOLE_FORMAT_RESET, buffer);
+    _log_line_commit();
 }
 
 void log_set_autoflush(bool const autoflush) {
@@ -689,6 +734,12 @@ void log_set_buffer(char *const buffer, USize const buffer_size) {
     _log.buffer          = buffer;
     _log.buffer_capacity = buffer_size;
     _log.buffer_size     = 0;
+
+    // Terminate immediately: log_get_buffer readers must never see the
+    // caller's stale pre-buffer bytes as a string.
+    if (buffer != nullptr && buffer_size > 0) {
+        buffer[0] = '\0';
+    }
 }
 
 void log_set_level(LogLevel const level) {
@@ -711,7 +762,7 @@ void log_set_timestamp_enabled(bool const enabled) {
 
 void log_uninit(void) {
     if (_log.stream != nullptr) {
-        fflush(_LOG_OUT_STREAM(_log.stream));
+        fflush(_log.stream);
     }
 
 #ifdef LOG_THREAD_IMPLEMENTATION

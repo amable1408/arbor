@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(arbor VERSION 1.0.0 LANGUAGES C)
+project(arbor VERSION 1.1.1 LANGUAGES C)
 
 # MSVC has no C23 support (nullptr, etc.); fail with one clear message instead of a wall of
 # compile errors. Build with MinGW (gcc) or clang.

@@ -20,7 +20,9 @@
  *   - All functions are pure and thread-safe; tuples are plain values.
  *
  * Memory Management:
- *   - No allocation; tuples are returned by value and own nothing.
+ *   - No allocation; tuples are returned by value and own nothing. Struct
+ *     padding between members is indeterminate — compare tuples field-wise,
+ *     never byte-wise (memcmp) or serialize them raw.
  *
  * Performance Characteristics:
  *   - Each initializer is a constant-time struct construction.

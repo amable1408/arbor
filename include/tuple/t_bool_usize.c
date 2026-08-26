@@ -4,7 +4,7 @@
  * See t_bool_usize.h for API documentation and usage examples.
  */
 
-#include <util/tuple/t_bool_usize.h>
+#include <tuple/t_bool_usize.h>
 
 /*==============================================================================
  * MARK: - API
