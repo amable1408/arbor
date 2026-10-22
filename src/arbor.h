@@ -70,7 +70,7 @@
 // Semantic Versioning 2.0.0. Single source of truth: main_arbor.c reports it through
 // --version and the metadata envelope stamps it into the output, so the two can never
 // disagree about which build produced a document.
-#define ARBOR_VERSION "1.1.1"
+#define ARBOR_VERSION "1.1.2"
 
 /*==============================================================================
  * MARK: - Types

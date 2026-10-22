@@ -7,6 +7,8 @@
  * MARK: - Macros and Constants
  *============================================================================*/
 #define _CHAR_BYTES_HUMAN_UNIT_DIVISOR 1024
+/* The largest power of ten a USize holds is 10^(USIZE_DIGITS_MAX - 1): the fraction scale. */
+#define _CHAR_FLOAT_PRECISION_MAX (USIZE_DIGITS_MAX - 1)
 #define _CHAR_FROM_NUMBERS_F_PRECISION_DEFAULT 4
 
 /*==============================================================================
@@ -23,9 +25,17 @@ static void _char_add(char **const self, USize const self_size, char const *cons
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "*self", *self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
-    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "USIZE_MAX - self_size - CHAR_END_CHARACTER", USIZE_MAX - self_size - CHAR_END_CHARACTER,
-        "self_size + data_size overflows USize", data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER);
+
+    /* The bounds are real control flow, not diagnostics: the index and the size arrive
+     * from DATA (a find result, a request length), and the error_check that used to guard
+     * them compiles away without ERROR_CHECK_ENABLED - leaving the tail restore below to
+     * copy a wrapped self_size - self_index. Refuse with *self unchanged, the char_copy_3
+     * shape. */
+    if (self_index > self_size || self_size > USIZE_MAX - CHAR_END_CHARACTER || data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER) {
+        trace_log_pop();
+
+        return;
+    }
 
     /* Appending nothing changes nothing - the empty-value policy: only
      * capacity and allocation sizes are illegal at 0. This used to abort, so
@@ -44,18 +54,25 @@ static void _char_add(char **const self, USize const self_size, char const *cons
     *self = (char*) allocator_borrow(self_size + data_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-    if (self_index == self_size - 1) {
-        char_copy_2(*self, buffer, self_size);
-        char_replace_2(*self, self_size, (char*) data, data_size);
-    }
-    else {
-        if (self_index > 0) {
-            char_copy_2(*self, buffer, self_index);
-        }
+    /* A refused arena answers null: keep the caller's buffer in *self and change nothing. */
+    if (memory_empty(*self)) {
+        *self = buffer;
 
-        char_replace_2(*self, self_index, (char*) data, data_size);
-        char_replace_2(*self, self_index + data_size, (char*) buffer + self_index, self_size - self_index);
+        trace_log_pop();
+
+        return;
     }
+
+    /* One splice covers every index, the append included: at self_index == self_size the
+     * prefix is the whole string and the tail restore writes nothing but the terminator.
+     * The old append special case fired at self_size - 1, so an insert before the LAST
+     * character - char_add_first_* on a one-character string - appended instead. */
+    if (self_index > 0) {
+        char_copy_2(*self, buffer, self_index);
+    }
+
+    char_replace_2(*self, self_index, data, data_size);
+    char_replace_2(*self, self_index + data_size, buffer + self_index, self_size - self_index);
 
 #ifdef ARENA_IMPLEMENTATION
     allocator_release(buffer, allocator);
@@ -77,11 +94,18 @@ static void _char_add_fixed(char *const self, USize const self_capacity, USize c
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
-    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "USIZE_MAX - self_size - CHAR_END_CHARACTER", USIZE_MAX - self_size - CHAR_END_CHARACTER,
-        "self_size + data_size overflows USize", data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size + data_size + CHAR_END_CHARACTER", self_size + data_size + CHAR_END_CHARACTER,
-        "self_capacity", self_capacity, "result does not fit in self_capacity", self_size + data_size + CHAR_END_CHARACTER > self_capacity);
+
+    /* As in _char_add, plus the fit against the fixed capacity: whether the result fits
+     * depends on the VALUE's length (a right-sized buffer fed an untrusted column, ruling
+     * 931), so it refuses in every build rather than aborting in checked ones and writing
+     * past the buffer in unchecked ones. The capacity itself stays an error_check above: a
+     * zero-capacity buffer is an allocation-size mistake, not data. */
+    if (self_index > self_size || self_size > USIZE_MAX - CHAR_END_CHARACTER || data_size > USIZE_MAX - self_size - CHAR_END_CHARACTER
+        || self_size + data_size + CHAR_END_CHARACTER > self_capacity) {
+        trace_log_pop();
+
+        return;
+    }
 
     /* See _char_add: appending nothing is a no-op, not an abort. */
     if (data_size == 0) {
@@ -90,12 +114,28 @@ static void _char_add_fixed(char *const self, USize const self_capacity, USize c
         return;
     }
 
+    /* A source inside self's own buffer is legal only when wholly inside the live bytes
+     * [0, self_size): the insert path then reads it from the snapshot (the in-place replace
+     * would read bytes it has just overwritten) and the append path is disjoint from it. One
+     * that starts in the buffer but runs past self_size, or sits in the spare capacity, is
+     * REFUSED as a no-op - the string_add_2 contract. */
+    bool const data_aliases_self = data >= self && data < self + self_capacity;
+    USize const alias_offset     = data_aliases_self ? (USize) (data - self) : 0;
+
+    if (data_aliases_self && (alias_offset >= self_size || data_size > self_size - alias_offset)) {
+        trace_log_pop();
+
+        return;
+    }
+
     if (self_size == 0) {
-        char_copy_3(self, self_capacity, (char*) data, data_size);
+        char_copy_3(self, self_capacity, data, data_size);
     }
     else {
-        if (self_index == self_size - 1) {
-            char_replace_2(self, self_size, (char*) data, data_size);
+        /* The append needs no snapshot: nothing follows self_index. It fires at self_size, not
+         * self_size - 1 - the old test turned an insert before the last character into one. */
+        if (self_index == self_size) {
+            char_replace_2(self, self_size, data, data_size);
         }
         else {
 #ifdef ARENA_IMPLEMENTATION
@@ -103,6 +143,13 @@ static void _char_add_fixed(char *const self, USize const self_capacity, USize c
 #else
             char *const buffer = (char*) allocator_borrow(self_capacity);
 #endif // ARENA_IMPLEMENTATION
+
+            /* A refused arena answers null: no snapshot, so no insert - self is unchanged. */
+            if (memory_empty(buffer)) {
+                trace_log_pop();
+
+                return;
+            }
 
             /* Snapshot the WHOLE string, not just the prefix: the tail restore
              * below reads buffer + self_index, and copying only self_index
@@ -112,8 +159,12 @@ static void _char_add_fixed(char *const self, USize const self_capacity, USize c
              * fuzzer could see it. */
             char_copy_2(buffer, self, self_size);
 
-            char_replace_2(self, self_index, (char*) data, data_size);
-            char_replace_2(self, self_index + data_size, (char*) buffer + self_index, self_size - self_index);
+            /* An aliased source is read from the snapshot: the replace below overwrites the live
+             * bytes it would otherwise be read from. */
+            char const *const source = data_aliases_self ? buffer + alias_offset : data;
+
+            char_replace_2(self, self_index, source, data_size);
+            char_replace_2(self, self_index + data_size, buffer + self_index, self_size - self_index);
 
 #ifdef ARENA_IMPLEMENTATION
             allocator_release(buffer, allocator);
@@ -127,9 +178,9 @@ static void _char_add_fixed(char *const self, USize const self_capacity, USize c
 }
 
 #ifdef ARENA_IMPLEMENTATION
-static char* _char_from_trim(char *const self, USize const self_size, Arena *const allocator)
+static char* _char_from_trim(char const *const self, USize const self_size, Arena *const allocator)
 #else
-static char* _char_from_trim(char *const self, USize const self_size)
+static char* _char_from_trim(char const *const self, USize const self_size)
 #endif // ARENA_IMPLEMENTATION
 {
     trace_log_push(LOG_METADATA);
@@ -154,6 +205,14 @@ static char* _char_from_trim(char *const self, USize const self_size)
 #else
     char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    /* A refused arena answers null (the heap path aborts inside allocator_borrow instead): refuse
+     * to nullptr rather than hand char_copy_3 a null destination - every caller degrades on null. */
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     if (size > 0) {
         char_copy_3(buffer, size + CHAR_END_CHARACTER, self + from, size);
@@ -186,7 +245,12 @@ static char* _char_join(char const *const *const parts, USize const count, char 
         char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-        error_check_null(LOG_METADATA, "empty", (void*) empty);
+        /* A refused arena answers null: the producer refuses to nullptr, never aborts on it. */
+        if (memory_empty(empty)) {
+            trace_log_pop();
+
+            return nullptr;
+        }
 
         empty[0] = '\0';
 
@@ -215,6 +279,12 @@ static char* _char_join(char const *const *const parts, USize const count, char 
 #else
     char *const buffer = (char*) allocator_borrow(total + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     USize write = 0;
 
@@ -290,6 +360,12 @@ static char* _char_new(char const *const data, USize const data_size)
     char *const char_new = (char*) allocator_borrow(char_new_size);
 #endif // ARENA_IMPLEMENTATION
 
+    if (memory_empty(char_new)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
     char_copy_3(char_new, char_new_size, data, data_size);
 
     // Unconditional on purpose (see the style guide's terminator rule): this
@@ -326,6 +402,12 @@ static char* _char_new_from_numbers_int(ISize const number, U8 const padding)
 #else
     char *const buffer = (char*) allocator_borrow(sign + padding + digits + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     char_fill(buffer, sign + padding + digits, '0');
 
@@ -366,6 +448,12 @@ static char* _char_new_from_numbers_uint(USize const number, U8 const padding)
 #else
     char *const buffer = (char*) allocator_borrow(padding + digits + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     char_fill(buffer, padding + digits, '0');
 
@@ -419,6 +507,12 @@ static char* _char_new_replace(char const *const self, USize const self_size, ch
 #else
     char *const buffer = (char*) allocator_borrow(result_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
 
     USize read = 0;
     USize write = 0;
@@ -506,6 +600,12 @@ static char* _char_new_slice_range(char const *const self, USize const self_size
     char *const buffer = (char*) allocator_borrow(self_to - self_from + 1 + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
     for (USize i = 0; i <= self_to - self_from; i += 1) {
         buffer[i] = self[self_from + i];
     }
@@ -538,6 +638,15 @@ static void _char_remove(char **const self, USize const self_size, USize const i
     *self = (char*) allocator_borrow(self_size - 1 + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
+    /* A refused arena answers null: keep the caller's buffer in *self and change nothing. */
+    if (memory_empty(*self)) {
+        *self = buffer;
+
+        trace_log_pop();
+
+        return;
+    }
+
     char_copy_2(*self, buffer, index);
 
     for (USize i = index; i < self_size - 1; i += 1) {
@@ -556,9 +665,9 @@ static void _char_remove(char **const self, USize const self_size, USize const i
 }
 
 #ifdef ARENA_IMPLEMENTATION
-static char* _char_repeat(char *const data, USize const data_size, USize const count, Arena *const allocator)
+static char* _char_repeat(char const *const data, USize const data_size, USize const count, Arena *const allocator)
 #else
-static char* _char_repeat(char *const data, USize const data_size, USize const count)
+static char* _char_repeat(char const *const data, USize const data_size, USize const count)
 #endif // ARENA_IMPLEMENTATION
 {
     trace_log_push(LOG_METADATA);
@@ -574,7 +683,12 @@ static char* _char_repeat(char *const data, USize const data_size, USize const c
         char *const empty = (char*) allocator_borrow(CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
-        error_check_null(LOG_METADATA, "empty", (void*) empty);
+        /* A refused arena answers null: the producer refuses to nullptr, never aborts on it. */
+        if (memory_empty(empty)) {
+            trace_log_pop();
+
+            return nullptr;
+        }
 
         empty[0] = '\0';
 
@@ -592,6 +706,14 @@ static char* _char_repeat(char *const data, USize const data_size, USize const c
     char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
 
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
+    /* char_replace_2 terminates after every chunk, the last one included, so the loop
+     * writes no terminator of its own and does not lean on the allocator's zero fill. */
     for (USize i = 0; i < count; i += 1) {
         char_replace_2(buffer, data_size * i, data, data_size);
     }
@@ -616,7 +738,7 @@ static char* _char_split(char const *const self, USize const self_size, char con
      * char_find_3 would answer 0 for it (the empty needle matches at the origin) and
      * yield an empty token instead, so it is settled before the search. A leading
      * delimiter legitimately produces an empty first token - that used to abort. */
-    USize const delimiter_index = delimiter_size == 0 ? CHAR_NPOS : char_find_3(self, self_size, 0, (char*) delimiter, delimiter_size);
+    USize const delimiter_index = delimiter_size == 0 ? CHAR_NPOS : char_find_3(self, self_size, 0, delimiter, delimiter_size);
     USize const char_split_size = delimiter_index == CHAR_NPOS ? self_size : delimiter_index;
 #ifdef ARENA_IMPLEMENTATION
     char *const char_token = _char_new(self, char_split_size, allocator);
@@ -676,7 +798,7 @@ void char_alloc_add_first_1(char **const self, char const *const data, Arena *co
 void char_alloc_add_first_2(char **const self, char const *const data, USize const data_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
-    char_alloc_add_2(self, data, data_size, 0, allocator);
+    char_alloc_add_first_4(self, char_length(*self), data, data_size, allocator);
 
     trace_log_pop();
 }
@@ -793,9 +915,7 @@ void char_alloc_add_last_3(char **const self, USize const self_size, char const 
 void char_alloc_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
-    USize const self_index = self_size > 0 ? self_size - 1 : 0;
-
-    char_alloc_add_4(self, self_size, data, data_size, self_index, allocator);
+    char_alloc_add_4(self, self_size, data, data_size, self_size, allocator);
 
     trace_log_pop();
 }
@@ -827,9 +947,7 @@ void char_alloc_add_last_fixed_3(char *const self, USize const self_capacity, US
 void char_alloc_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
-    USize const self_index = self_size > 0 ? self_size - 1 : 0;
-
-    char_alloc_add_fixed_4(self, self_capacity, self_size, data, data_size, self_index, allocator);
+    char_alloc_add_fixed_4(self, self_capacity, self_size, data, data_size, self_size, allocator);
 
     trace_log_pop();
 }
@@ -882,7 +1000,7 @@ char* char_alloc_from_numbers_uint_2(USize const number, U8 const padding, Arena
     return buffer;
 }
 
-char* char_alloc_from_trim_1(char *const self, Arena *const allocator) {
+char* char_alloc_from_trim_1(char const *const self, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = char_alloc_from_trim_2(self, char_length(self), allocator);
@@ -892,7 +1010,7 @@ char* char_alloc_from_trim_1(char *const self, Arena *const allocator) {
     return buffer;
 }
 
-char* char_alloc_from_trim_2(char *const self, USize const self_size, Arena *const allocator) {
+char* char_alloc_from_trim_2(char const *const self, USize const self_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = _char_from_trim(self, self_size, allocator);
@@ -936,6 +1054,12 @@ char* char_alloc_new_1(USize const size, Arena *const allocator) {
     error_check_non_value_uint(LOG_METADATA, "size", size);
 
     char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER, allocator);
+
+    /* Only memory_alloc owes zeroing. An Arena is a Tp vtable a third party can plug in, so
+     * the terminator the header promises is written here rather than assumed. */
+    if (!memory_empty(buffer)) {
+        buffer[0] = '\0';
+    }
 
     trace_log_pop();
 
@@ -1039,7 +1163,7 @@ void char_alloc_remove_2(char **const self, USize const self_size, USize const i
     trace_log_pop();
 }
 
-char* char_alloc_repeat_1(char *const data, USize const count, Arena *const allocator) {
+char* char_alloc_repeat_1(char const *const data, USize const count, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = char_alloc_repeat_2(data, char_length(data), count, allocator);
@@ -1049,7 +1173,7 @@ char* char_alloc_repeat_1(char *const data, USize const count, Arena *const allo
     return buffer;
 }
 
-char* char_alloc_repeat_2(char *const data, USize const data_size, USize const count, Arena *const allocator) {
+char* char_alloc_repeat_2(char const *const data, USize const data_size, USize const count, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = _char_repeat(data, data_size, count, allocator);
@@ -1106,9 +1230,18 @@ void char_alloc_trim_2(char **const self, USize const self_size, Arena *const al
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "*self", (void*) *self);
 
+    char *const trimmed = char_alloc_from_trim_2(*self, self_size, allocator);
+
+    /* A refused arena answers null: keep the caller's buffer in *self and change nothing. */
+    if (memory_empty(trimmed)) {
+        trace_log_pop();
+
+        return;
+    }
+
     char *const buffer = *self;
 
-    *self = char_alloc_from_trim_2(*self, self_size, allocator);
+    *self = trimmed;
 
     allocator_release(buffer, allocator);
 
@@ -1267,9 +1400,7 @@ void char_add_last_1(char **const self, char const *const data) {
 void char_add_last_2(char **const self, char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
-    USize const self_length = char_length(*self);
-
-    char_add_2(self, data, data_size, self_length > 0 ? self_length - 1 : 0);
+    char_add_last_4(self, char_length(*self), data, data_size);
 
     trace_log_pop();
 }
@@ -1285,9 +1416,7 @@ void char_add_last_3(char **const self, USize const self_size, char const *const
 void char_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
-    USize const self_index = self_size > 0 ? self_size - 1 : 0;
-
-    char_add_4(self, self_size, data, data_size, self_index);
+    char_add_4(self, self_size, data, data_size, self_size);
 
     trace_log_pop();
 }
@@ -1319,9 +1448,7 @@ void char_add_last_fixed_3(char *const self, USize const self_capacity, USize co
 void char_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
-    USize const self_index = self_size > 0 ? self_size - 1 : 0;
-
-    char_add_fixed_4(self, self_capacity, self_size, data, data_size, self_index);
+    char_add_fixed_4(self, self_capacity, self_size, data, data_size, self_size);
 
     trace_log_pop();
 }
@@ -1584,7 +1711,6 @@ void char_copy_3(char *const self, USize const self_capacity, char const *const 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_out_of_bound_uint(LOG_METADATA, "data_size", data_size, "self_capacity", self_capacity, "data_size >= self_capacity", data_size >= self_capacity);
 
     /* Copying nothing is a no-op. Note the asymmetry with self_capacity above,
      * which is still fatal: a zero-capacity DESTINATION is a caller bug (there
@@ -1601,11 +1727,12 @@ void char_copy_3(char *const self, USize const self_capacity, char const *const 
         return;
     }
 
-    /* Real control flow, not only the error_check above: that check compiles
-     * away, memory_copy_2 then refuses the over-long copy on its own, and the
-     * terminator below would still land at self[data_size] - one zero byte
-     * past the destination, at precisely the caller-influenced offset. Refuse
-     * the whole operation instead, leaving a terminated (empty) destination. */
+    /* Real control flow with no error_check beside it: a kept one aborted on this very
+     * condition in every checked build, leaving the refusal dead (the char_at half-fix,
+     * rulings 939/972), and the fit depends on the VALUE's length. Without it memory_copy_2
+     * would refuse the over-long copy on its own and the terminator below would still land
+     * at self[data_size] - one zero byte past the destination. Refuse the whole operation,
+     * leaving a terminated (empty) destination. */
     if (data_size >= self_capacity) {
         if (self_capacity > 0) {
             self[0] = '\0';
@@ -1663,13 +1790,8 @@ void char_delete(char *const self) {
 }
 
 bool char_empty(char const *const self) {
-    trace_log_push(LOG_METADATA);
-
-    bool const empty = memory_empty(self) || *self == '\0';
-
-    trace_log_pop();
-
-    return empty;
+    /* Untraced like char_is_* and char_check_number: a two-compare leaf predicate. */
+    return memory_empty(self) || *self == '\0';
 }
 
 bool char_ends_with_1(char const *const self, char const *const suffix) {
@@ -2149,7 +2271,7 @@ char* char_find_slice_2(char const *const self, USize const self_size, USize con
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index > self_size", self_index > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
 
     /* An empty self has no character to find, but its start is still a legal address
      * to scan from, so the search simply comes back empty-handed. Bounded by
@@ -2198,7 +2320,7 @@ char* char_find_slice_5(char const *const self, USize const self_size, USize con
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "self_index", self_index, "self_index > self_size", self_index > self_size);
+    error_check_out_of_bound_uint(LOG_METADATA, "self_index", self_index, "self_size", self_size, "self_index > self_size", self_index > self_size);
 
     /* A needle longer than the remaining haystack is NOT FOUND, not a caller
      * bug: this used to abort, so scanning a 1-byte request path for ".."
@@ -2289,12 +2411,13 @@ void char_from_numbers_float_2(char *const self, USize const self_capacity, FSiz
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_non_value_uint(LOG_METADATA, "self_capacity", self_capacity);
-    error_check_out_of_bound_uint(LOG_METADATA, "precision", precision, "FSIZE_DIGITS_MAX", FSIZE_DIGITS_MAX, "precision > FSIZE_DIGITS_MAX", precision > FSIZE_DIGITS_MAX);
+    error_check_out_of_bound_uint(LOG_METADATA, "precision", precision, "_CHAR_FLOAT_PRECISION_MAX", _CHAR_FLOAT_PRECISION_MAX, "precision > _CHAR_FLOAT_PRECISION_MAX",
+        precision > _CHAR_FLOAT_PRECISION_MAX);
 
-    /* NaN and infinity have no decimal form here, and casting either to USize
-     * is UB (fuzzer-found). Refuse before any write, as with an oversized
-     * result. NaN fails every comparison, so test it by self-inequality. */
-    if (number != number || number > (FSize) USIZE_MAX || number < -(FSize) USIZE_MAX) {
+    /* NaN has no decimal form, and casting it to USize is UB (fuzzer-found): refuse before
+     * any write. NaN fails every comparison, so test it by self-inequality; an infinity and
+     * an out-of-range magnitude fall to the single range test after the sign below. */
+    if (number != number) {
         if (self_capacity > 0) {
             self[0] = '\0';
         }
@@ -2344,7 +2467,30 @@ void char_from_numbers_float_2(char *const self, USize const self_capacity, FSiz
         return;
     }
 
-    char_from_numbers_uint_1(self + self_index, self_capacity - self_index, (USize) magnitude);
+    /* Round the fraction BEFORE the integer part is written: a fraction that rounds up to
+     * 1.0 carries into it (0.99999 at precision 4 is "1.0000"), where clamping to all nines
+     * printed a value the input never had. */
+    USize const scale = math_pow_u(10, precision);
+
+    /* math_pow_u answers 0 past USize - a precision beyond _CHAR_FLOAT_PRECISION_MAX in an
+     * unchecked build: refuse rather than render value + 1 over an all-zero fraction. */
+    if (scale == 0) {
+        self[0] = '\0';
+
+        trace_log_pop();
+
+        return;
+    }
+
+    USize integer_part = (USize) magnitude;
+    USize fraction_digits = (USize) ((magnitude - (FSize) integer_part) * (FSize) scale + 0.5);
+
+    if (fraction_digits >= scale) {
+        integer_part += 1;
+        fraction_digits = 0;
+    }
+
+    char_from_numbers_uint_1(self + self_index, self_capacity - self_index, integer_part);
 
     self_index = char_length(self);
 
@@ -2355,6 +2501,14 @@ void char_from_numbers_float_2(char *const self, USize const self_capacity, FSiz
             self[0] = '\0';
         }
 
+        trace_log_pop();
+
+        return;
+    }
+
+    /* No dangling point at precision 0: "3", printf's %.0f shape (the half was rounded
+     * up into the integer part above). */
+    if (precision == 0) {
         trace_log_pop();
 
         return;
@@ -2378,15 +2532,6 @@ void char_from_numbers_float_2(char *const self, USize const self_capacity, FSiz
     char_copy_2(self + self_index, ".", CHAR_STATIC_SIZE("."));
 
     self_index += 1;
-
-    USize const scale = math_pow_u(10, precision);
-    FSize const fractional = magnitude - (FSize) (USize) magnitude;
-
-    USize fraction_digits = (USize) (fractional * (FSize) scale + 0.5);
-
-    if (fraction_digits >= scale) {
-        fraction_digits = scale - 1;
-    }
 
     char_fill(self + self_index, precision, '0');
 
@@ -2518,7 +2663,7 @@ void char_from_numbers_uint_2(char *const self, USize const self_capacity, USize
     trace_log_pop();
 }
 
-char* char_from_trim_1(char *const self) {
+char* char_from_trim_1(char const *const self) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = char_from_trim_2(self, char_length(self));
@@ -2528,7 +2673,7 @@ char* char_from_trim_1(char *const self) {
     return buffer;
 }
 
-char* char_from_trim_2(char *const self, USize const self_size) {
+char* char_from_trim_2(char const *const self, USize const self_size) {
     trace_log_push(LOG_METADATA);
 
 #ifdef ARENA_IMPLEMENTATION
@@ -2650,19 +2795,11 @@ char* char_join_2(char const *const *const parts, USize const count, char const 
 }
 
 USize char_length(char const *const self) {
-    trace_log_push(LOG_METADATA);
-
     error_check_null(LOG_METADATA, "self", (void*) self);
 
-    USize const length = strlen((char*) self);
-
-    //while (self[length] != '\0') {
-    //    length += 1;
-    //}
-
-    trace_log_pop();
-
-    return length;
+    /* Untraced: the module's hottest leaf, reached one to three times by every _1
+     * forwarder - the str_at / string_at precedent, on ruling 826's measurement. */
+    return strlen((char*) self);
 }
 
 void char_lower_1(char *const self) {
@@ -2707,6 +2844,12 @@ char* char_new_1(USize const size) {
 #else
     char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER);
 #endif // ARENA_IMPLEMENTATION
+
+    /* The heap zeroes and never declines, but the terminator is a promise of this function,
+     * not of the allocator behind it - see char_alloc_new_1. */
+    if (!memory_empty(buffer)) {
+        buffer[0] = '\0';
+    }
 
     trace_log_pop();
 
@@ -2885,7 +3028,7 @@ void char_remove_2(char **const self, USize const self_size, USize const index) 
     trace_log_pop();
 }
 
-char* char_repeat_1(char *const data, USize const count) {
+char* char_repeat_1(char const *const data, USize const count) {
     trace_log_push(LOG_METADATA);
 
     char *const buffer = char_repeat_2(data, char_length(data), count);
@@ -2895,7 +3038,7 @@ char* char_repeat_1(char *const data, USize const count) {
     return buffer;
 }
 
-char* char_repeat_2(char *const data, USize const data_size, USize const count) {
+char* char_repeat_2(char const *const data, USize const data_size, USize const count) {
     trace_log_push(LOG_METADATA);
 
 #ifdef ARENA_IMPLEMENTATION
@@ -3031,12 +3174,10 @@ bool char_split_next(char const *const self,
         return false;
     }
 
-    error_check_out_of_bound_uint(LOG_METADATA, "self_size", self_size, "*index", *index, "*index > self_size", *index > self_size);
-
     /* index is caller-owned, so a resumed or hand-built cursor can land past the end,
      * and both self_size - *index sites below would wrap to a token size of ~2^64.
-     * Repeated as real control flow: error_check_* compiles away without
-     * ERROR_CHECK_ENABLED, exactly as in char_find_slice_2. */
+     * Real control flow with no error_check beside it: a kept one aborted here in every
+     * checked build, leaving this refusal dead (the char_at half-fix). */
     if (*index > self_size) {
         trace_log_pop();
 
@@ -3141,22 +3282,26 @@ FSize char_to_numbers_float_2(char const *const number, USize const number_size)
     bool fraction_found = false;
     bool negation_found = false;
 
-    USize exponent = 0;
+    /* The integer part accumulates in FSize, which cannot wrap: an over-long run loses
+     * precision and eventually reaches infinity, where the old USize accumulator turned a
+     * huge value into a small PLAUSIBLE one - the wrap ruling 942 removed from the int/uint
+     * twins. The fraction stays exact in USize and stops taking digits once another would
+     * overflow it (nineteen already sit below FSize's 53-bit resolution), which keeps its
+     * scale representable and retires the U8 digit counter that wrapped at 256. */
+    FSize integer  = 0;
     USize fraction = 0;
-
-    U8 fraction_count = 0;
-
-    FSize numbers_f = 0;
+    FSize scale    = 1;
 
     for (USize i = 0; i < number_size; i += 1) {
         if (char_is_number(number[i])) {
-            if (fraction_found) {
-                fraction = fraction * 10 + (number[i] - '0');
+            USize const digit = (USize) (number[i] - '0');
 
-                fraction_count += 1;
+            if (!fraction_found) {
+                integer = integer * 10 + (FSize) digit;
             }
-            else {
-                exponent = exponent * 10 + (number[i] - '0');
+            else if (fraction <= (USIZE_MAX - digit) / 10) {
+                fraction = fraction * 10 + digit;
+                scale    = scale * 10;
             }
         }
         else if (number[i] == '.') {
@@ -3177,11 +3322,7 @@ FSize char_to_numbers_float_2(char const *const number, USize const number_size)
         }
     }
 
-    numbers_f += (FSize) exponent;
-
-    if (fraction_count > 0) {
-        numbers_f += (FSize) fraction / (FSize) math_pow_u(10, fraction_count);
-    }
+    FSize numbers_f = integer + (FSize) fraction / scale;
 
     if (negation_found) {
         numbers_f = math_negate_f(numbers_f);
@@ -3392,11 +3533,12 @@ bool char_try_to_number_f(char const *const value, FSize *const out) {
 
     char *end = nullptr;
 
-    errno = 0;
     FSize const parsed = (FSize) strtod(value, &end);
 
-    // (parsed == parsed) rejects NaN; (parsed - parsed == 0.0) rejects +/-inf.
-    bool const success = (errno == 0) && (end != value) && (*end == '\0') && (parsed == parsed) && (parsed - parsed == 0.0);
+    // (parsed == parsed) rejects NaN; (parsed - parsed == 0.0) rejects +/-inf, which is the
+    // overflow answer. errno is not consulted: an underflow (ERANGE with a denormal or zero)
+    // is a legal tiny value, not a failure.
+    bool const success = (end != value) && (*end == '\0') && (parsed == parsed) && (parsed - parsed == 0.0);
 
     if (success) {
         *out = parsed;
@@ -3497,6 +3639,9 @@ char* char_wrap_2(char const *const self, USize const self_size, USize const wid
 
     // Output never exceeds the input length: each word is preceded by exactly one
     // separator byte (a space or a newline) that replaces the input whitespace run.
+    // self_size + CHAR_END_CHARACTER is passed as the CONTENT size, so the buffer is one
+    // byte larger than needed - deliberately: it keeps an empty input clear of char_new_1's
+    // zero-size abort, and "" wraps to "".
     char *const out = char_new_1(self_size + CHAR_END_CHARACTER);
 
     USize out_length  = 0;

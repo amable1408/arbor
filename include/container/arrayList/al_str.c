@@ -49,10 +49,10 @@ AL_Str al_str_alloc_init_2(USize const capacity, Arena *allocator) {
 
     al_str.capacity = capacity;
 
-    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
-     * the borrow below returns a tiny block while the stored capacity stays
-     * enormous. reserve refused this already; the constructors did not, and
-     * the header note asserted a check that only existed there. */
+    /* The byte size is a bare multiply: a large capacity wraps it, so the
+     * borrow below would return a tiny block while the stored capacity stays
+     * enormous. reserve refuses this already; the constructors set capacity
+     * directly and need the same guard. */
     if (al_str.capacity > USIZE_MAX / sizeof(Str)) {
         al_str.capacity = 0;
 
@@ -63,11 +63,11 @@ AL_Str al_str_alloc_init_2(USize const capacity, Arena *allocator) {
 
     al_str.data = (Str*) allocator_borrow(sizeof(Str) * al_str.capacity, allocator);
 
-    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
-     * null data is what defeated add()'s refused-reserve re-read - it compares
-     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
-     * capacity is what makes that re-read, shrink, at() and the init_3 copy
-     * guard all degrade correctly. */
+    /* A REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data defeats add()'s refused-reserve re-read - it compares size
+     * against capacity, sees 0 != n, and writes through the null. Zeroing
+     * capacity here is what makes that re-read, shrink, at() and the init_3
+     * copy guard all degrade correctly. */
     if (memory_empty((void*) al_str.data)) {
         al_str.capacity = 0;
     }
@@ -85,7 +85,12 @@ AL_Str al_str_alloc_init_3(Str *const data, USize const data_size, Arena *alloca
 
     AL_Str al_str = al_str_alloc_init_2(data_size, allocator);
 
-    for (USize i = 0; i < al_str.capacity; i += 1) {
+    /* Bounded by BOTH: the write is bounded by capacity, the read of data[i] by the
+     * caller's data_size. They are independent quantities, and the source bound is
+     * dead only because init_2 currently sets capacity to exactly data_size or 0 -
+     * any future change that rounds capacity up (as bit-packed al_bool's word
+     * granularity invites) would turn this into a read past the caller's array. */
+    for (USize i = 0; i < al_str.capacity && i < data_size; i += 1) {
         al_str.data[i] = data[i];
 
         al_str.size += 1;
@@ -104,10 +109,10 @@ AL_Str* al_str_alloc_new_1(Arena *allocator) {
     AL_Str *const al_str = (AL_Str*) allocator_borrow(sizeof(AL_Str), allocator);
 
     /* The STRUCT borrow, not the element buffer: a refused arena returns null
-     * here and this wrote a whole struct through it. The constructors were
-     * taught to survive a refused arena this round and this frame was missed,
-     * so the module header's blanket "a refused arena leaves the list
-     * unchanged" promise was false for the whole alloc_new_* trio. */
+     * here, and writing through it would put a whole struct through null. This
+     * frame needs the same refused-arena guard the other constructors carry,
+     * or the module header's blanket "a refused arena leaves the list
+     * unchanged" promise is false for the whole alloc_new_* trio. */
     if (memory_empty((void*) al_str)) {
         trace_log_pop();
 
@@ -136,8 +141,8 @@ AL_Str* al_str_alloc_new_2(USize const capacity, Arena *allocator) {
     }
 
     /* init_2, not _1: the capacity was accepted, error-checked, and then
-     * silently discarded by calling the capacity-less constructor (R11,
-     * fixed in al_multipart_alloc_new_2 first and family-wide here). */
+     * silently discarded by calling the capacity-less constructor - a bug
+     * fixed here after being caught first in al_multipart_alloc_new_2. */
     *al_str = al_str_alloc_init_2(capacity, allocator);
 
     trace_log_pop();
@@ -177,6 +182,17 @@ void al_str_add(AL_Str *const self, Str *const data, USize const index) {
 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_out_of_bound_uint(LOG_METADATA, "index", index, "self->size", self->size, "index > self->size", index > self->size);
+
+    /* A source that is one of self's OWN elements is refused as a no-op, in every build: the list
+     * adopts what it stores, so the element would be owned twice (released twice at uninit),
+     * and the growth below may release the buffer the source lives in before the shift moves
+     * it - so it could never be adopted honestly. Tested BEFORE the growth, while self->data is
+     * still the buffer the source points into. */
+    if (!memory_empty((void*) data) && !memory_empty((void*) self->data) && data >= self->data && data < self->data + self->capacity) {
+        trace_log_pop();
+
+        return;
+    }
 
     if (self->size == self->capacity) {
         if (self->capacity == 0) {
@@ -400,10 +416,10 @@ AL_Str al_str_init_2(USize const capacity) {
 
     al_str.capacity = capacity;
 
-    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
-     * the borrow below returns a tiny block while the stored capacity stays
-     * enormous. reserve refused this already; the constructors did not, and
-     * the header note asserted a check that only existed there. */
+    /* The byte size is a bare multiply: a large capacity wraps it, so the
+     * borrow below would return a tiny block while the stored capacity stays
+     * enormous. reserve refuses this already; the constructors set capacity
+     * directly and need the same guard. */
     if (al_str.capacity > USIZE_MAX / sizeof(Str)) {
         al_str.capacity = 0;
 
@@ -418,11 +434,11 @@ AL_Str al_str_init_2(USize const capacity) {
     al_str.data = (Str*) allocator_borrow(sizeof(Str) * al_str.capacity);
 #endif // ARENA_IMPLEMENTATION
 
-    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
-     * null data is what defeated add()'s refused-reserve re-read - it compares
-     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
-     * capacity is what makes that re-read, shrink, at() and the init_3 copy
-     * guard all degrade correctly. */
+    /* A REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data defeats add()'s refused-reserve re-read - it compares size
+     * against capacity, sees 0 != n, and writes through the null. Zeroing
+     * capacity here is what makes that re-read, shrink, at() and the init_3
+     * copy guard all degrade correctly. */
     if (memory_empty((void*) al_str.data)) {
         al_str.capacity = 0;
     }
@@ -440,7 +456,12 @@ AL_Str al_str_init_3(Str *const data, USize const data_size) {
 
     AL_Str al_str = al_str_init_2(data_size);
 
-    for (USize i = 0; i < al_str.capacity; i += 1) {
+    /* Bounded by BOTH: the write is bounded by capacity, the read of data[i] by the
+     * caller's data_size. They are independent quantities, and the source bound is
+     * dead only because init_2 currently sets capacity to exactly data_size or 0 -
+     * any future change that rounds capacity up (as bit-packed al_bool's word
+     * granularity invites) would turn this into a read past the caller's array. */
+    for (USize i = 0; i < al_str.capacity && i < data_size; i += 1) {
         al_str.data[i] = data[i];
 
         al_str.size += 1;
@@ -475,8 +496,8 @@ AL_Str* al_str_new_2(USize const capacity) {
     AL_Str *const al_str = al_str_new_1();
 
     /* init_2, not _1: the capacity was accepted, error-checked, and then
-     * silently discarded by calling the capacity-less constructor (R11,
-     * fixed in al_multipart_alloc_new_2 first and family-wide here). */
+     * silently discarded by calling the capacity-less constructor - a bug
+     * fixed here after being caught first in al_multipart_alloc_new_2. */
     *al_str = al_str_init_2(capacity);
 
     trace_log_pop();

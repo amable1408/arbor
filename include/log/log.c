@@ -14,7 +14,7 @@
  * Thread Safety:
  *   - Each thread's _log is thread_local; per-thread log ops need no synchronization.
  *   - _log_default is protected by _log_default_mutex. log_init MUST be called from the main
- *     thread before spawning workers — this is the module contract, not a run-time enforcement.
+ *     thread before spawning workers - this is the module contract, not a run-time enforcement.
  *
  * See log.h for API documentation and usage examples.
  */
@@ -43,21 +43,23 @@ typedef struct {
  * MARK: - Macros and Constants (alphabetized)
  *============================================================================*/
 #define _LOG_LINE_BUFFER_SIZE 8192
+#define _LOG_LINE_TRUNCATED_MARKER "...[truncated]\n"
 #define _LOG_TIMESTAMP_BUFFER_SIZE 32
 
 /*==============================================================================
  * MARK: - Static/Internal Variables
  *============================================================================*/
 #ifdef LOG_THREAD_IMPLEMENTATION
-static thread_local Log    _log             = DEFAULT_INITIALIZATION;
-static thread_local time_t _log_cached_time = 0;
+static thread_local Log    _log                = DEFAULT_INITIALIZATION;
+static thread_local time_t _log_cached_time    = 0;
 static thread_local char   _log_cached_time_buffer[_LOG_TIMESTAMP_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 static thread_local char   _log_line_buffer[_LOG_LINE_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
-static thread_local USize  _log_line_size   = 0;
+static thread_local USize  _log_line_size      = 0;
+static thread_local bool   _log_line_truncated = false;
 
 static          Log         _log_default                    = DEFAULT_INITIALIZATION;
 static          ThreadMutex _log_default_mutex              = DEFAULT_INITIALIZATION;
-static          bool        _log_default_mutex_initialized  = false;  // plain bool — log_init is single-threaded
+static          bool        _log_default_mutex_initialized  = false;  // plain bool - log_init is single-threaded
 static _Atomic  bool        _log_default_ready              = false;       // cross-thread signal
 #else
 static Log      _log                        = DEFAULT_INITIALIZATION;
@@ -65,56 +67,34 @@ static time_t   _log_cached_time            = 0;
 static char     _log_cached_time_buffer[_LOG_TIMESTAMP_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 static char     _log_line_buffer[_LOG_LINE_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 static USize    _log_line_size              = 0;
+static bool     _log_line_truncated         = false;
 #endif // LOG_THREAD_IMPLEMENTATION
 
 /*==============================================================================
  * MARK: - Static/Internal Functions
  *============================================================================*/
-CFW_ATTR_PRINTF(1, 0)
-static void _log_buffer_vadd(char const *const fmt, va_list args) {
-    if (_log.buffer == nullptr || _log.buffer_size >= _log.buffer_capacity) {
-        return;
-    }
-
-    USize   const remaining = _log.buffer_capacity - _log.buffer_size;
-    I32     const written   = (I32) vsnprintf(_log.buffer + _log.buffer_size, remaining, fmt, args);
-
-    if (written > 0) {
-        USize const safe = (USize) written;
-        _log.buffer_size += safe < remaining ? safe : remaining - 1;
-    }
-    else {
-        // A failed vsnprintf leaves the tail unspecified; restore the
-        // terminator so later "%s" reads stop where the valid content does.
-        _log.buffer[_log.buffer_size] = '\0';
-    }
-}
-
-CFW_ATTR_PRINTF(1, 2)
-static void _log_buffer_add(char const *const fmt, ...) {
-    va_list args = DEFAULT_INITIALIZATION;
-
-    va_start(args, fmt);
-    _log_buffer_vadd(fmt, args);
-    va_end(args);
-}
-
 // One log line used to be up to six separate stream writes (header, metadata,
 // payload fragments), and stdio locks per CALL, not per line - so concurrent
 // threads sheared each other's lines mid-message exactly when a loaded server
 // most needed readable diagnostics. Every emitter now assembles its full line
 // (or debug block) here and commits it with a single fwrite; per-call stdio
 // locking then gives whole-line atomicity for free. Output past
-// _LOG_LINE_BUFFER_SIZE truncates (vsnprintf semantics) - a documented cap,
-// not a corruption.
+// _LOG_LINE_BUFFER_SIZE truncates (vsnprintf semantics) and the committed line
+// ends with _LOG_LINE_TRUNCATED_MARKER so the cut is visible - the cap is a
+// stated Limit in log.h, not a corruption.
 static void _log_line_reset(void) {
     _log_line_size      = 0;
+    _log_line_truncated = false;
     _log_line_buffer[0] = '\0';
 }
 
 CFW_ATTR_PRINTF(1, 0)
 static void _log_line_vaddf(char const *const fmt, va_list args) {
+    // A segment arriving after the buffer filled exactly is dropped whole - that
+    // is a cut too (log_print's trailing newline, say), so the marker must say so.
     if (_log_line_size >= _LOG_LINE_BUFFER_SIZE - 1) {
+        _log_line_truncated = true;
+
         return;
     }
 
@@ -123,10 +103,18 @@ static void _log_line_vaddf(char const *const fmt, va_list args) {
 
     if (written > 0) {
         USize const safe = (USize) written;
+
+        // vsnprintf answers what it WANTED to write: at or past the room left,
+        // the line was cut. A line that fills the buffer exactly is still whole.
+        if (safe >= remaining) {
+            _log_line_truncated = true;
+        }
+
         _log_line_size += safe < remaining ? safe : remaining - 1;
     }
     else {
-        // Same terminator restoration as _log_buffer_vadd, same reason.
+        // A failed vsnprintf leaves the tail unspecified; restore the
+        // terminator so later reads stop where the valid content does.
         _log_line_buffer[_log_line_size] = '\0';
     }
 }
@@ -141,6 +129,16 @@ static void _log_line_addf(char const *const fmt, ...) {
 }
 
 static void _log_line_commit(void) {
+    // A line that was cut ends with a fixed marker instead of a silent cut: an
+    // array dump reaches the cap with no closing brace, and a reader must be
+    // able to tell a cut line from a whole one. Keyed on the flag, not on the
+    // size: a line of exactly the cap is whole.
+    if (_log_line_truncated) {
+        USize const marker_size = sizeof(_LOG_LINE_TRUNCATED_MARKER) - 1;
+
+        memcpy(_log_line_buffer + _LOG_LINE_BUFFER_SIZE - 1 - marker_size, _LOG_LINE_TRUNCATED_MARKER, marker_size + 1);
+    }
+
     // nullptr stream means stream output is DISABLED (log.h contract); the
     // buffer mirror below still records.
     if (_log.stream != nullptr) {
@@ -151,56 +149,16 @@ static void _log_line_commit(void) {
         }
     }
 
-    if (_log.buffer != nullptr) {
-        _log_buffer_add("%s", _log_line_buffer);
-    }
-}
+    // The mirror keeps what fits, always terminated: a bounded copy of the
+    // assembled line, not a second printf pass over it.
+    if (_log.buffer != nullptr && _log.buffer_size < _log.buffer_capacity) {
+        USize const remaining = _log.buffer_capacity - _log.buffer_size;
+        USize const copied    = _log_line_size < remaining ? _log_line_size : remaining - 1;
 
-static void _log_header(LogLevel const level);
-static void _log_metadata(char const *file, I32 const line, char const *function);
+        memcpy(_log.buffer + _log.buffer_size, _log_line_buffer, copied);
 
-#ifdef LOG_THREAD_IMPLEMENTATION
-static void _log_sync_thread_default(void) {
-    if (_log.initialized || !atomic_load(&_log_default_ready)) {
-        return;
-    }
-
-    // A failed lock (e.g. EINVAL after log_uninit destroyed the mutex on
-    // POSIX) must not copy half-torn defaults - return without copying and
-    // without unlocking a lock this thread does not hold.
-    if (result_is_error(thread_mutex_lock(&_log_default_mutex))) {
-        return;
-    }
-
-    _log.autoflush         = _log_default.autoflush;
-    _log.initialized       = true;
-    _log.level             = _log_default.level;
-    _log.stream            = _log_default.stream;
-    _log.timestamp_enabled = _log_default.timestamp_enabled;
-    
-    thread_mutex_unlock(&_log_default_mutex);
-}
-#else
-static void _log_sync_thread_default(void) {
-}
-#endif // LOG_THREAD_IMPLEMENTATION
-
-static void _log_require_initialized(void) {
-    _log_sync_thread_default();
-
-    if (!_log.initialized) {
-        _log.autoflush         = true;
-        _log.level             = LOG_LEVEL_ERROR;
-        _log.stream            = stderr;
-        _log.timestamp_enabled = true;
-
-        _log_line_reset();
-        _log_header(LOG_LEVEL_ERROR);
-        _log_metadata(LOG_METADATA);
-        _log_line_addf("[WRONG_VALUE] > log_initialized > %d\n", _log.initialized);
-        _log_line_commit();
-
-        exit(EXIT_FAILURE);
+        _log.buffer_size += copied;
+        _log.buffer[_log.buffer_size] = '\0';
     }
 }
 
@@ -257,6 +215,71 @@ static void _log_metadata(char const *file, I32 const line, char const *function
             CONSOLE_COLOR_YELLOW        "%s"    CONSOLE_FORMAT_RESET " "
                                         "<"                          " ",
             file != nullptr ? file : "(null)", line, function != nullptr ? function : "(null)");
+}
+
+#ifdef LOG_THREAD_IMPLEMENTATION
+static void _log_sync_thread_default(void) {
+    if (_log.initialized || !atomic_load(&_log_default_ready)) {
+        return;
+    }
+
+    // A failed lock (e.g. EINVAL after log_uninit destroyed the mutex on
+    // POSIX) must not copy half-torn defaults - return without copying and
+    // without unlocking a lock this thread does not hold.
+    if (result_is_error(thread_mutex_lock(&_log_default_mutex))) {
+        return;
+    }
+
+    _log.autoflush         = _log_default.autoflush;
+    _log.initialized       = true;
+    _log.level             = _log_default.level;
+    _log.stream            = _log_default.stream;
+    _log.timestamp_enabled = _log_default.timestamp_enabled;
+    
+    thread_mutex_unlock(&_log_default_mutex);
+}
+#else
+static void _log_sync_thread_default(void) {
+}
+#endif // LOG_THREAD_IMPLEMENTATION
+
+static void _log_require_initialized(void) {
+    _log_sync_thread_default();
+
+    if (!_log.initialized) {
+        _log.autoflush         = true;
+        _log.level             = LOG_LEVEL_ERROR;
+        _log.stream            = stderr;
+        _log.timestamp_enabled = true;
+
+        _log_line_reset();
+        _log_header(LOG_LEVEL_ERROR);
+        _log_metadata(LOG_METADATA);
+        _log_line_addf("[WRONG_VALUE] > log_initialized > %d\n", _log.initialized);
+        _log_line_commit();
+
+        exit(EXIT_FAILURE);
+    }
+}
+
+/* Shared body of the four message entry points, past their initialization
+ * gate. A null file means "no metadata segment" - the _1 shape. */
+static void _log_message_vformat(LogLevel const level, char const *const file, I32 const line, char const *const function, char const *const fmt, va_list args) {
+    if (level > _log.level) {
+        return;
+    }
+
+    _log_line_reset();
+    _log_header(level);
+
+    /* Plain comparison: log sits below memory in the layering and cannot use
+     * memory_empty; _log_metadata guards the same way. */
+    if (file != nullptr) {
+        _log_metadata(file, line, function);
+    }
+
+    _log_line_vaddf(fmt, args);
+    _log_line_commit();
 }
 
 /*==============================================================================
@@ -396,12 +419,16 @@ void log_debug_variable_array_uint(
                 _log_line_addf(", ");
             }
 
-            if ((i + 1) % effective_line == 0) {
+            /* A row break only BETWEEN rows: breaking after the last element left a
+             * dangling tab that a carriage return then "erased" - a terminal trick that
+             * leaked a raw CR into file streams and the mirror, and overprinted the brace
+             * when size was not a row multiple. */
+            if ((i + 1) % effective_line == 0 && i + 1 < size) {
                 _log_line_addf("\n\t");
             }
         }
 
-        _log_line_addf("\r}\n");
+        _log_line_addf("\n}\n");
 
         _log_line_commit();
     }
@@ -525,7 +552,7 @@ void log_debug_variable_str_2(char const *file, I32 const line, char const *func
             CONSOLE_COLOR_BRIGHT_RED   "]"       CONSOLE_FORMAT_RESET
                                        " -> "
             CONSOLE_COLOR_MAGENTA      "%.*s\n"  CONSOLE_FORMAT_RESET,
-            variable != nullptr ? variable : "(null)", (int) clamped_size, value != nullptr ? value : "");
+            variable != nullptr ? variable : "(null)", value != nullptr ? (int) clamped_size : (int) sizeof("(null)") - 1, value != nullptr ? value : "(null)");
 
         _log_line_commit();
     }
@@ -592,9 +619,13 @@ void log_init(LogConfig const config) {
 #ifdef LOG_THREAD_IMPLEMENTATION
     if (!_log_default_mutex_initialized) {
         // Without the mutex the shared defaults cannot be published safely.
-        // This thread still logs (its own _log is configured above); workers
-        // simply never see _log_default_ready and take the fail-fast path.
+        // This thread still logs (its own _log is configured above), which is
+        // what makes the message safe; workers never see _log_default_ready
+        // and take the fail-fast path, so main must be told why - at ERROR,
+        // the one level no configured threshold can gate away.
         if (result_is_error(thread_mutex_init(&_log_default_mutex))) {
+            log_message_1(LOG_LEVEL_ERROR, "log: the shared-default mutex could not be created - worker threads will not inherit this configuration\n");
+
             return;
         }
 
@@ -602,6 +633,8 @@ void log_init(LogConfig const config) {
     }
 
     if (result_is_error(thread_mutex_lock(&_log_default_mutex))) {
+        log_message_1(LOG_LEVEL_ERROR, "log: the shared-default mutex could not be locked - worker threads will not inherit this configuration\n");
+
         return;
     }
 
@@ -631,40 +664,48 @@ bool log_is_timestamp_enabled(void) {
 void log_message_1(LogLevel const level, char const *fmt, ...) {
     _log_require_initialized();
 
-    if (level > _log.level) {
-        return;
-    }
-
-    _log_line_reset();
-    _log_header(level);
-
     va_list args = DEFAULT_INITIALIZATION;
 
     va_start(args, fmt);
-    _log_line_vaddf(fmt, args);
+    _log_message_vformat(level, nullptr, 0, nullptr, fmt, args);
     va_end(args);
-
-    _log_line_commit();
 }
 
 void log_message_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...) {
     _log_require_initialized();
 
-    if (level > _log.level) {
+    va_list args = DEFAULT_INITIALIZATION;
+
+    va_start(args, fmt);
+    _log_message_vformat(level, file, line, function, fmt, args);
+    va_end(args);
+}
+
+void log_message_try_1(LogLevel const level, char const *fmt, ...) {
+    /* The one difference from log_message_1: an uninitialized logger is a
+     * no-op here, never the fail-fast exit - this is the entry point for a
+     * branch whose whole purpose is not ending the process. */
+    if (!log_is_initialized()) {
         return;
     }
-
-    _log_line_reset();
-    _log_header(level);
-    _log_metadata(file, line, function);
 
     va_list args = DEFAULT_INITIALIZATION;
 
     va_start(args, fmt);
-    _log_line_vaddf(fmt, args);
+    _log_message_vformat(level, nullptr, 0, nullptr, fmt, args);
     va_end(args);
+}
 
-    _log_line_commit();
+void log_message_try_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...) {
+    if (!log_is_initialized()) {
+        return;
+    }
+
+    va_list args = DEFAULT_INITIALIZATION;
+
+    va_start(args, fmt);
+    _log_message_vformat(level, file, line, function, fmt, args);
+    va_end(args);
 }
 
 void log_print(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...) {
@@ -728,17 +769,19 @@ void log_set_autoflush(bool const autoflush) {
     _log.autoflush = autoflush;
 }
 
-void log_set_buffer(char *const buffer, USize const buffer_size) {
+void log_set_buffer(char *const buffer, USize const buffer_capacity) {
     _log_require_initialized();
 
-    _log.buffer          = buffer;
-    _log.buffer_capacity = buffer_size;
+    // A zero capacity is no buffer: keeping the pointer handed log_get_buffer
+    // an array this module never terminated.
+    _log.buffer          = buffer_capacity > 0 ? buffer : nullptr;
+    _log.buffer_capacity = buffer_capacity;
     _log.buffer_size     = 0;
 
     // Terminate immediately: log_get_buffer readers must never see the
     // caller's stale pre-buffer bytes as a string.
-    if (buffer != nullptr && buffer_size > 0) {
-        buffer[0] = '\0';
+    if (_log.buffer != nullptr) {
+        _log.buffer[0] = '\0';
     }
 }
 

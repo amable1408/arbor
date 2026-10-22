@@ -9,7 +9,8 @@
 /*==============================================================================
  * MARK: - Macros and Constants
  *============================================================================*/
-#define _STR_FROM_NUMBERS_FLOAT_BUFFER_SIZE 128
+/* Sign, 20 integer digits, the point, 19 fraction digits and the terminator: 42, rounded up. */
+#define _STR_FROM_NUMBERS_FLOAT_BUFFER_SIZE 48
 
 /*==============================================================================
  * MARK: - Static/Internal Functions
@@ -22,73 +23,23 @@ static Str _str_from_numbers_int(ISize const number, U8 const padding)
 {
     trace_log_push(LOG_METADATA);
 
-    /* Count the digits, then fill from the least significant end. The previous walk
-     * searched for the first power of ten above number and then emitted j = 0..i
-     * INCLUSIVE - one digit too many, duplicating the last one, so 4096 formatted as
-     * "40966" and 5 as "55". Only 0 came out right, by accident. It went unnoticed
-     * because the arena build aborted before ever reaching this code. */
-    bool const negative = number < 0;
-    USize const magnitude = negative ? (USize) (-(number + 1)) + 1 : (USize) number;
-    USize digits = 1;
-    USize scale = 1;
-
-    while (magnitude / scale >= 10) {
-        scale *= 10;
-        digits += 1;
-    }
-
-    USize const sign_size = negative ? 1 : 0;
-    USize const buffer_size = sign_size + padding + digits;
-
+    /* char renders the digits (sign, additive padding, magnitude) and str adopts the buffer -
+     * the str_from_trim shape - where two hand-rolled copies of the renderer used to live. A
+     * nullptr allocator is the heap path, which aborts inside the borrow on OOM (the closed
+     * abort class); a refused arena answers null and degrades to the EMPTY Str carrying it. */
 #ifdef ARENA_IMPLEMENTATION
-    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
+    char *const buffer = memory_empty(allocator) ? char_new_from_numbers_int_2(number, padding) : char_alloc_from_numbers_int_2(number, padding, allocator);
+    Str str = memory_empty(allocator) ? str_init_1() : str_alloc_init_1(allocator);
 #else
-    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+    char *const buffer = char_new_from_numbers_int_2(number, padding);
+    Str str = str_init_1();
 #endif // ARENA_IMPLEMENTATION
 
-    /* Null only from a REFUSED arena (allocator_borrow's documented graceful path);
-     * the empty Str is the honest degraded result, not char_fill through null. It
-     * carries the caller's allocator so later growth stays in-arena. */
-    if (memory_empty(buffer)) {
-#ifdef ARENA_IMPLEMENTATION
-        Str const empty = memory_empty(allocator) ? str_init_1() : str_alloc_init_1(allocator);
-#else
-        Str const empty = str_init_1();
-#endif // ARENA_IMPLEMENTATION
-
-        trace_log_pop();
-
-        return empty;
+    if (!memory_empty(buffer)) {
+        str.data = buffer;
+        str.size = char_length(buffer);
+        str.owned = true;
     }
-
-    char_fill(buffer, buffer_size, '0');
-
-    if (negative) {
-        buffer[0] = '-';
-    }
-
-    USize remaining = magnitude;
-
-    for (USize j = 0; j < digits; j += 1) {
-        buffer[buffer_size - 1 - j] = (char) ('0' + remaining % 10);
-        remaining /= 10;
-    }
-
-    // Unconditional on purpose: the buffer is sized with CHAR_END_CHARACTER above and
-    // char_fill writes only the digit positions, so nothing else terminates it.
-    buffer[buffer_size] = '\0';
-
-#ifdef ARENA_IMPLEMENTATION
-    /* A nullptr allocator means the heap path: str_alloc_init_3 null-checks its
-     * allocator, so routing one through it aborted every heap call in an ARENA build. */
-    Str str = !memory_empty(allocator) ? str_alloc_init_3(buffer, buffer_size, allocator) : str_init_3(buffer, buffer_size);
-#else
-    Str str = str_init_3(buffer, buffer_size);
-#endif // ARENA_IMPLEMENTATION
-
-    /* buffer was borrowed here, not supplied by the caller, so this Str owns it.
-     * str_init_3 builds a VIEW by default, which would strand the block. */
-    str.owned = true;
 
     trace_log_pop();
 
@@ -103,68 +54,20 @@ static Str _str_from_numbers_uint(USize const number, U8 const padding)
 {
     trace_log_push(LOG_METADATA);
 
-    /* Count the digits, then fill from the least significant end. The previous walk
-     * searched for the first power of ten above number and then emitted j = 0..i
-     * INCLUSIVE - one digit too many, duplicating the last one, so 4096 formatted as
-     * "40966" and 5 as "55". Only 0 came out right, by accident. It went unnoticed
-     * because the arena build aborted before ever reaching this code. */
-    USize const magnitude = number;
-    USize digits = 1;
-    USize scale = 1;
-
-    while (magnitude / scale >= 10) {
-        scale *= 10;
-        digits += 1;
-    }
-
-    USize const sign_size = 0;
-    USize const buffer_size = sign_size + padding + digits;
-
+    /* See _str_from_numbers_int. */
 #ifdef ARENA_IMPLEMENTATION
-    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER, allocator);
+    char *const buffer = memory_empty(allocator) ? char_new_from_numbers_uint_2(number, padding) : char_alloc_from_numbers_uint_2(number, padding, allocator);
+    Str str = memory_empty(allocator) ? str_init_1() : str_alloc_init_1(allocator);
 #else
-    char *const buffer = (char*) allocator_borrow(buffer_size + CHAR_END_CHARACTER);
+    char *const buffer = char_new_from_numbers_uint_2(number, padding);
+    Str str = str_init_1();
 #endif // ARENA_IMPLEMENTATION
 
-    /* Null only from a REFUSED arena (allocator_borrow's documented graceful path);
-     * the empty Str is the honest degraded result, not char_fill through null. It
-     * carries the caller's allocator so later growth stays in-arena. */
-    if (memory_empty(buffer)) {
-#ifdef ARENA_IMPLEMENTATION
-        Str const empty = memory_empty(allocator) ? str_init_1() : str_alloc_init_1(allocator);
-#else
-        Str const empty = str_init_1();
-#endif // ARENA_IMPLEMENTATION
-
-        trace_log_pop();
-
-        return empty;
+    if (!memory_empty(buffer)) {
+        str.data = buffer;
+        str.size = char_length(buffer);
+        str.owned = true;
     }
-
-    char_fill(buffer, buffer_size, '0');
-
-    USize remaining = magnitude;
-
-    for (USize j = 0; j < digits; j += 1) {
-        buffer[buffer_size - 1 - j] = (char) ('0' + remaining % 10);
-        remaining /= 10;
-    }
-
-    // Unconditional on purpose: the buffer is sized with CHAR_END_CHARACTER above and
-    // char_fill writes only the digit positions, so nothing else terminates it.
-    buffer[buffer_size] = '\0';
-
-#ifdef ARENA_IMPLEMENTATION
-    /* A nullptr allocator means the heap path: str_alloc_init_3 null-checks its
-     * allocator, so routing one through it aborted every heap call in an ARENA build. */
-    Str str = !memory_empty(allocator) ? str_alloc_init_3(buffer, buffer_size, allocator) : str_init_3(buffer, buffer_size);
-#else
-    Str str = str_init_3(buffer, buffer_size);
-#endif // ARENA_IMPLEMENTATION
-
-    /* buffer was borrowed here, not supplied by the caller, so this Str owns it.
-     * str_init_3 builds a VIEW by default, which would strand the block. */
-    str.owned = true;
 
     trace_log_pop();
 
@@ -184,6 +87,109 @@ static Str _str_init(void)
         str.allocator = allocator;
     }
 #endif // ARENA_IMPLEMENTATION
+
+    return str;
+}
+
+/* The EMPTY value carrying self's allocator: what every producer of nothing answers, so a
+ * later append on it stays in-arena. */
+static Str _str_init_like(Str const *const self) {
+#ifdef ARENA_IMPLEMENTATION
+    Str const str = _str_init(self->allocator);
+#else
+    Str const str = _str_init();
+#endif // ARENA_IMPLEMENTATION
+
+    return str;
+}
+
+/* An OWNED copy of data carrying self's allocator (str_slice_range's shape); the EMPTY value
+ * for a zero size or a refused arena. */
+static Str _str_init_static_like(Str const *const self, char const *const data, USize const data_size) {
+#ifdef ARENA_IMPLEMENTATION
+    Str const str = memory_empty(self->allocator) ? str_init_static(data, data_size) : str_alloc_init_static(data, data_size, self->allocator);
+#else
+    Str const str = str_init_static(data, data_size);
+#endif // ARENA_IMPLEMENTATION
+
+    return str;
+}
+
+#ifdef ARENA_IMPLEMENTATION
+static Str _str_join(Str const *const *const parts, USize const count, char const *const separator, USize const separator_size, Arena *const allocator)
+#else
+static Str _str_join(Str const *const *const parts, USize const count, char const *const separator, USize const separator_size)
+#endif // ARENA_IMPLEMENTATION
+{
+    trace_log_push(LOG_METADATA);
+
+    /* parts may be nullptr when there is nothing to join (count == 0). */
+    error_check_null(LOG_METADATA, "parts", count > 0 ? (void const*) parts : (void const*) 1);
+    error_check_null(LOG_METADATA, "separator", (void*) separator);
+
+    /* Joining 0 parts yields the EMPTY result. */
+#ifdef ARENA_IMPLEMENTATION
+    Str str = _str_init(allocator);
+#else
+    Str str = _str_init();
+#endif // ARENA_IMPLEMENTATION
+
+    /* One borrow sized from the parts instead of an exact-fit reallocation per append: k parts
+     * used to cost k borrows and O(k * total) copies, and left k dead blocks on a linear arena.
+     * An overflowing total, or a refused arena, refuses the WHOLE join to the EMPTY Str - never
+     * a truncated one that reads as success (String's join, R2). */
+    bool overflow = count > 1 && separator_size > 0 && count - 1 > (USIZE_MAX - CHAR_END_CHARACTER) / separator_size;
+    USize total = count > 1 && !overflow ? (count - 1) * separator_size : 0;
+
+    for (USize i = 0; i < count && !overflow; i += 1) {
+        error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
+
+        overflow = parts[i]->size > USIZE_MAX - CHAR_END_CHARACTER - total;
+        total += overflow ? 0 : parts[i]->size;
+    }
+
+    if (overflow || total == 0) {
+        trace_log_pop();
+
+        return str;
+    }
+
+#ifdef ARENA_IMPLEMENTATION
+    char *const buffer = (char*) allocator_borrow(total + CHAR_END_CHARACTER, allocator);
+#else
+    char *const buffer = (char*) allocator_borrow(total + CHAR_END_CHARACTER);
+#endif // ARENA_IMPLEMENTATION
+
+    /* Null only from a REFUSED arena. */
+    if (memory_empty(buffer)) {
+        trace_log_pop();
+
+        return str;
+    }
+
+    USize index = 0;
+
+    for (USize i = 0; i < count; i += 1) {
+        if (parts[i]->size > 0) {
+            char_copy_2(buffer + index, parts[i]->data, parts[i]->size);
+
+            index += parts[i]->size;
+        }
+
+        if (separator_size > 0 && i + 1 < count) {
+            char_copy_2(buffer + index, separator, separator_size);
+
+            index += separator_size;
+        }
+    }
+
+    buffer[total] = '\0';
+
+    str.data = buffer;
+    str.size = total;
+    str.owned = true;
+
+    trace_log_pop();
 
     return str;
 }
@@ -222,6 +228,7 @@ static Str* _str_new(void)
     return str;
 }
 
+/* allocator is always self->allocator today; the parameter mirrors _str_init's. */
 #ifdef ARENA_IMPLEMENTATION
 static void _str_uninit(Str *const self, Arena *const allocator)
 #else
@@ -277,7 +284,12 @@ Str str_alloc_format(Arena *const allocator, char const *const format, ...) {
 
     Str str = str_alloc_init_1(allocator);
 
-    if (needed > 0) {
+    /* An encoding error is a bug in the format, not an allocator event, so it WARNs like the
+     * heap twin's; a refused arena stays silent, as every arena refusal in this module does. */
+    if (needed < 0) {
+        log_message_try_1(LOG_LEVEL_WARN, "str: format \"%s\" could not be rendered (encoding error)\n", format);
+    }
+    else if (needed > 0) {
         USize const size = (USize) needed;
         char *const buffer = (char*) allocator_borrow(size + CHAR_END_CHARACTER, allocator);
 
@@ -415,10 +427,20 @@ Str str_alloc_from_replace_2(Str const *const self, char const *const find, USiz
     char *const data = char_alloc_new_replace_2(self->data, self->size, find, find_size, replace, replace_size, allocator);
     Str buffer = str_alloc_init_1(allocator);
 
+    /* A refused arena answers null: the EMPTY Str. An all-consumed replacement ("abc" -> "")
+     * answers the EMPTY Str too, its one-byte block released - the heap twin's answer (see
+     * str_from_replace_2), so the twins agree on nothing whatever the allocator. */
     if (!memory_empty(data)) {
-        buffer.data = data;
-        buffer.size = char_length(data);
-        buffer.owned = true;
+        USize const data_size = char_length(data);
+
+        if (data_size == 0) {
+            allocator_release(data, allocator);
+        }
+        else {
+            buffer.data = data;
+            buffer.size = data_size;
+            buffer.owned = true;
+        }
     }
 
     trace_log_pop();
@@ -432,8 +454,9 @@ Str str_alloc_from_trim(Str const *const self, Arena *const allocator) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    /* Trimming an empty Str is empty; char_alloc_from_trim_2 rejects the nullptr it
-     * carries. Mirrors str_from_trim - the twins must not disagree on empty. */
+    /* Trimming an empty Str is empty; char_alloc_from_trim_2 rejects the nullptr it carries.
+     * Mirrors str_from_trim, and so does the all-whitespace answer below: the twins agree on
+     * nothing for the empty source AND for a source that trims away entirely. */
     if (self->size == 0) {
         Str const empty = str_alloc_init_1(allocator);
 
@@ -445,10 +468,18 @@ Str str_alloc_from_trim(Str const *const self, Arena *const allocator) {
     char *const data = char_alloc_from_trim_2(self->data, self->size, allocator);
     Str buffer = str_alloc_init_1(allocator);
 
+    /* Pure whitespace trims to nothing: the EMPTY Str, the block released (see str_from_trim). */
     if (!memory_empty(data)) {
-        buffer.data = data;
-        buffer.size = char_length(data);
-        buffer.owned = true;
+        USize const data_size = char_length(data);
+
+        if (data_size == 0) {
+            allocator_release(data, allocator);
+        }
+        else {
+            buffer.data = data;
+            buffer.size = data_size;
+            buffer.owned = true;
+        }
     }
 
     trace_log_pop();
@@ -468,7 +499,7 @@ Str str_alloc_init_1(Arena *const allocator) {
     return str;
 }
 
-Str str_alloc_init_2(char const *const data, Arena *const allocator) {
+Str str_alloc_init_2(char *const data, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -481,7 +512,7 @@ Str str_alloc_init_2(char const *const data, Arena *const allocator) {
     return str;
 }
 
-Str str_alloc_init_3(char const *const data, USize const data_size, Arena *const allocator) {
+Str str_alloc_init_3(char *const data, USize const data_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -491,7 +522,7 @@ Str str_alloc_init_3(char const *const data, USize const data_size, Arena *const
     Str str = str_alloc_init_1(allocator);
 
     /* A VIEW over caller memory - see the ownership note on Str in str.h. */
-    str.data = (char*) data;
+    str.data = data;
     str.size = data_size;
     str.owned = false;
 
@@ -560,8 +591,6 @@ Str str_alloc_init_static(char const *const data, USize const data_size, Arena *
 Str str_alloc_join_1(Str const *const *const parts, USize const count, char const *const separator, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
-    error_check_null(LOG_METADATA, "separator", (void*) separator);
-
     Str const str = str_alloc_join_2(parts, count, separator, char_length(separator), allocator);
 
     trace_log_pop();
@@ -572,24 +601,9 @@ Str str_alloc_join_1(Str const *const *const parts, USize const count, char cons
 Str str_alloc_join_2(Str const *const *const parts, USize const count, char const *const separator, USize const separator_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
-    error_check_null(LOG_METADATA, "parts", (void*) parts);
-    error_check_null(LOG_METADATA, "separator", (void*) separator);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
-    Str str = str_alloc_init_1(allocator);
-
-    for (USize i = 0; i < count; i += 1) {
-        error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
-
-        if (parts[i]->size > 0) {
-            str_add_last_3(&str, parts[i]);
-        }
-
-        if (separator_size > 0 && i + 1 < count) {
-            str_add_last_2(&str, separator, separator_size);
-        }
-    }
+    Str const str = _str_join(parts, count, separator, separator_size, allocator);
 
     trace_log_pop();
 
@@ -608,7 +622,7 @@ Str* str_alloc_new_1(Arena *const allocator) {
     return (Str*) str;
 }
 
-Str* str_alloc_new_2(char const *const data, Arena *const allocator) {
+Str* str_alloc_new_2(char *const data, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -621,7 +635,7 @@ Str* str_alloc_new_2(char const *const data, Arena *const allocator) {
     return (Str*) str;
 }
 
-Str* str_alloc_new_3(char const *const data, USize const data_size, Arena *const allocator) {
+Str* str_alloc_new_3(char *const data, USize const data_size, Arena *const allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -693,11 +707,46 @@ void str_alloc_trim(Str *const self, Arena *const allocator) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "allocator", (void*) allocator);
 
-    Str const buffer = str_alloc_from_trim(self, allocator);
+    /* The object's home never changes - str_delete routes the STRUCT by this field, the
+     * str_move_3 rule - so a trim into another arena is REFUSED as a no-op. (Through str_trim
+     * the argument is always self's own.) */
+    if (allocator != self->allocator) {
+        trace_log_pop();
+
+        return;
+    }
+
+    /* The leaf is called directly so its nullptr is unambiguous: a REFUSED arena keeps self
+     * exactly as it was (the old route through str_alloc_from_trim wiped it to EMPTY). A
+     * source that trims away entirely becomes the EMPTY Str, its allocator kept. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return;
+    }
+
+    char *const data = char_alloc_from_trim_2(self->data, self->size, allocator);
+
+    if (memory_empty(data)) {
+        trace_log_pop();
+
+        return;
+    }
+
+    USize const data_size = char_length(data);
 
     str_uninit(self);
 
-    *self = buffer;
+    if (data_size == 0) {
+        allocator_release(data, allocator);
+
+        *self = str_alloc_init_1(allocator);
+    }
+    else {
+        self->data = data;
+        self->size = data_size;
+        self->owned = true;
+    }
 
     trace_log_pop();
 }
@@ -779,10 +828,8 @@ void str_add_2(Str *const self, char const *const data, USize const data_size, U
         self->data[buffer_index] = data[i];
     }
 
-    if (index < self->size) {
-        for (USize i = index; i < self->size; i += 1, buffer_index += 1) {
-            self->data[buffer_index] = buffer[i];
-        }
+    for (USize i = index; i < self->size; i += 1, buffer_index += 1) {
+        self->data[buffer_index] = buffer[i];
     }
 
     self->size += data_size;
@@ -840,12 +887,9 @@ void str_add_first_3(Str *const self, Str const *const data) {
 void str_add_last_1(Str *const self, char const *const data) {
     trace_log_push(LOG_METADATA);
 
-    if (self->size > 0) {
-        str_add_1(self, data, self->size);
-    }
-    else {
-        str_add_first_1(self, data);
-    }
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    str_add_1(self, data, self->size);
 
     trace_log_pop();
 }
@@ -853,12 +897,9 @@ void str_add_last_1(Str *const self, char const *const data) {
 void str_add_last_2(Str *const self, char const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
-    if (self->size > 0) {
-        str_add_2(self, data, data_size, self->size);
-    }
-    else {
-        str_add_first_2(self, data, data_size);
-    }
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    str_add_2(self, data, data_size, self->size);
 
     trace_log_pop();
 }
@@ -866,12 +907,9 @@ void str_add_last_2(Str *const self, char const *const data, USize const data_si
 void str_add_last_3(Str *const self, Str const *const data) {
     trace_log_push(LOG_METADATA);
 
-    if (self->size > 0) {
-        str_add_3(self, data, self->size);
-    }
-    else {
-        str_add_first_3(self, data);
-    }
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    str_add_3(self, data, self->size);
 
     trace_log_pop();
 }
@@ -1157,37 +1195,25 @@ void str_copy_2(Str *const self, char const *const data, USize const data_size) 
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    /* Copying self onto itself is a no-op, and must be caught before anything is
-     * released: str_copy_3(&s, &s) and str_copy_2(&s, s.data, s.size) both alias. */
-    if (data == self->data) {
+    /* The new value is built BEFORE the old buffer is released, never after. Copying first
+     * and releasing second is what keeps an aliasing source readable - a source inside self
+     * included (str_copy_2(&s, s.data, 2) truncates s to its own prefix; str_copy_3(&s, &s) is
+     * a wasteful but correct no-op) - so the alias guard that once stood here is not needed. */
+    char *const old_data = self->data;
+    bool const old_owned = self->owned;
+
+    Str const copy = _str_init_static_like(self, data, data_size);
+
+    /* A refused arena (or, on the heap, str_init_static's try_alloc declining) answers the
+     * EMPTY Str for a non-empty input: that is a REFUSAL, and self keeps its value - the old
+     * assignment stored the empty and then released the only copy of the content. */
+    if (data_size > 0 && memory_empty(copy.data)) {
         trace_log_pop();
 
         return;
     }
 
-    /* The new value is built BEFORE the old buffer is released, never after. Copying
-     * first and releasing second is what keeps an aliasing source readable; the old
-     * order read from data after freeing the block data might point into. */
-    char *const old_data = self->data;
-    bool const old_owned = self->owned;
-
-    if (data_size == 0) {
-        self->data = nullptr;
-        self->size = 0;
-        self->owned = false;
-    }
-    else {
-#ifdef ARENA_IMPLEMENTATION
-        if (!memory_empty(self->allocator)) {
-            *self = str_alloc_init_static(data, data_size, self->allocator);
-        }
-        else {
-            *self = str_init_static(data, data_size);
-        }
-#else
-        *self = str_init_static(data, data_size);
-#endif // ARENA_IMPLEMENTATION
-    }
+    *self = copy;
 
     if (old_owned && !memory_empty(old_data)) {
 #ifdef ARENA_IMPLEMENTATION
@@ -1218,7 +1244,15 @@ void str_delete(Str **const self) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "self", (void*) self);
-    error_check_null(LOG_METADATA, "*self", (void*) *self);
+
+    /* A null handle is the idempotent no-op the header promises (free(NULL)'s idiom): the
+     * second str_delete after the first nulled *self, and a str_alloc_new_* that answered
+     * nullptr, both land here. It used to be an error_check abort under a "safe" note. */
+    if (memory_empty(*self)) {
+        trace_log_pop();
+
+        return;
+    }
 
     /* Captured before the uninit so the struct goes back to whatever allocator produced
      * it: str_alloc_new_* borrows the struct itself from the arena, and memory_delete
@@ -1549,11 +1583,20 @@ Str str_format(char const *const format, ...) {
 
     Str str = str_init_1();
 
-    if (needed > 0) {
+    /* Both silent EMPTY answers now say why, as str_init_static's does: a negative needed is
+     * an encoding error in the format, a declined try_alloc is memory. */
+    if (needed < 0) {
+        log_message_try_1(LOG_LEVEL_WARN, "str: format \"%s\" could not be rendered (encoding error)\n", format);
+    }
+    else if (needed > 0) {
         USize const size = (USize) needed;
-        char *const buffer = (char*) memory_alloc(size + CHAR_END_CHARACTER);
+        /* try_alloc: the guard below was dead behind the aborting alloc. */
+        char *const buffer = (char*) memory_try_alloc(size + CHAR_END_CHARACTER);
 
-        if (!memory_empty(buffer)) {
+        if (memory_empty(buffer)) {
+            log_message_try_1(LOG_LEVEL_WARN, "str: not enough memory to format %llu bytes\n", (unsigned long long) size);
+        }
+        else {
             vsnprintf(buffer, size + CHAR_END_CHARACTER, format, args);
 
             str.data = buffer;
@@ -1685,11 +1728,13 @@ Str str_from_replace_2(Str const *const self, char const *const find, USize cons
     if (!memory_empty(data)) {
         USize const data_size = char_length(data);
 
-        /* An all-consumed replacement ("abc" -> "") leaves an owned zero-length
-         * buffer that _str_uninit could never release, so it is freed here and the
-         * plain empty Str returned in its place. */
+        /* An all-consumed replacement ("abc" -> "") answers the EMPTY Str, not an owned
+         * zero-length buffer: producers of nothing answer EMPTY, and an exact-fit Str gains
+         * nothing from keeping a one-byte block (String keeps its owned zero-length trim
+         * because a capacity is worth keeping; Str has none). _str_uninit could release it -
+         * it keys on `owned` - so this is a value choice, not a leak workaround. */
         if (data_size == 0) {
-            memory_free(data);
+            char_delete(data);
         }
         else {
             buffer.data = data;
@@ -1723,10 +1768,9 @@ Str str_from_trim(Str const *const self) {
     if (!memory_empty(data)) {
         USize const data_size = char_length(data);
 
-        /* An all-whitespace source trims away to nothing, leaving an owned
-         * zero-length buffer that _str_uninit could never release. */
+        /* Pure whitespace trims away to nothing: the EMPTY Str, as str_from_replace_2 says. */
         if (data_size == 0) {
-            memory_free(data);
+            char_delete(data);
         }
         else {
             buffer.data = data;
@@ -1807,9 +1851,8 @@ Str str_init_static(char const *const data, USize const data_size) {
 
     error_check_null(LOG_METADATA, "data", (void*) data);
 
-    /* An empty source yields the plain empty Str rather than an owned zero-length
-     * buffer. _str_uninit can only release when size > 0 (Str views share the type
-     * with Str owners), so allocating here would strand the block forever. */
+    /* An empty source yields the EMPTY Str rather than an owned zero-length buffer:
+     * producers of nothing answer EMPTY (see str_from_replace_2). */
     if (data_size == 0) {
         Str const empty = str_init_1();
 
@@ -1818,7 +1861,22 @@ Str str_init_static(char const *const data, USize const data_size) {
         return empty;
     }
 
-    char *const char_new = (char*) memory_alloc(data_size + CHAR_END_CHARACTER);
+    /* try_alloc, not alloc: data_size is whatever the caller measured, and the
+     * request-facing callers (json labels, regex groups, header values) measure
+     * it from the wire. The aborting alloc would end the process on the one copy
+     * it could not afford; the empty Str is the same degradation the arena twin
+     * already makes on a refused arena, and every caller accepts it as "absent". */
+    char *const char_new = (char*) memory_try_alloc(data_size + CHAR_END_CHARACTER);
+
+    if (memory_empty(char_new)) {
+        log_message_try_1(LOG_LEVEL_WARN, "str: not enough memory to copy %llu bytes\n", (unsigned long long) data_size);
+
+        Str const empty = str_init_1();
+
+        trace_log_pop();
+
+        return empty;
+    }
 
     char_copy_3(char_new, data_size + CHAR_END_CHARACTER, data, data_size);
 
@@ -1837,8 +1895,6 @@ Str str_init_static(char const *const data, USize const data_size) {
 Str str_join_1(Str const *const *const parts, USize const count, char const *const separator) {
     trace_log_push(LOG_METADATA);
 
-    error_check_null(LOG_METADATA, "separator", (void*) separator);
-
     Str const str = str_join_2(parts, count, separator, char_length(separator));
 
     trace_log_pop();
@@ -1849,23 +1905,11 @@ Str str_join_1(Str const *const *const parts, USize const count, char const *con
 Str str_join_2(Str const *const *const parts, USize const count, char const *const separator, USize const separator_size) {
     trace_log_push(LOG_METADATA);
 
-    error_check_null(LOG_METADATA, "parts", (void*) parts);
-    error_check_null(LOG_METADATA, "separator", (void*) separator);
-
-    /* Joining 0 parts yields the empty result; the loop below simply doesn't run. */
-    Str str = str_init_1();
-
-    for (USize i = 0; i < count; i += 1) {
-        error_check_null(LOG_METADATA, "parts[i]", (void*) parts[i]);
-
-        if (parts[i]->size > 0) {
-            str_add_last_3(&str, parts[i]);
-        }
-
-        if (separator_size > 0 && i + 1 < count) {
-            str_add_last_2(&str, separator, separator_size);
-        }
-    }
+#ifdef ARENA_IMPLEMENTATION
+    Str const str = _str_join(parts, count, separator, separator_size, nullptr);
+#else
+    Str const str = _str_join(parts, count, separator, separator_size);
+#endif // ARENA_IMPLEMENTATION
 
     trace_log_pop();
 
@@ -1903,6 +1947,14 @@ void str_move_2(Str *const self, char **const data, USize const data_size) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "data", (void*) data);
     error_check_null(LOG_METADATA, "*data", (void*) *data);
+
+    /* A Str's own buffer moved into itself would be released by the uninit below and then
+     * adopted dead: refuse, leaving the object and *data as they are. */
+    if (*data == self->data) {
+        trace_log_pop();
+
+        return;
+    }
 
     str_uninit(self);
 
@@ -2052,54 +2104,14 @@ void str_remove(Str *const self, USize const index) {
 
     error_check_null(LOG_METADATA, "self", (void*) self);
 
-    /* index is data-shaped (a parsed position); past-the-end refuses in every
-     * build. Also covers the empty Str. */
-    if (index >= self->size) {
-        trace_log_pop();
-
-        return;
+    /* remove(i) IS erase(i, i + 1): the same in-place shift, so a view over read-only memory
+     * faults here exactly as it does in str_erase (the typedef's in-place list). The former
+     * copy-on-write plus a second heap borrow through char_remove_2 bought two allocations and
+     * a view/owner asymmetry with its own superset. A past-the-end index (the empty Str
+     * included) is data-shaped and refuses in every build. */
+    if (index < self->size) {
+        str_erase(self, index, index + 1);
     }
-
-    /* Copy-on-write. char_remove_2 releases whatever buffer it is handed, so a VIEW has
-     * to become an owner first or the caller's memory - possibly a string literal - is
-     * freed. The copy also gives the replacement block a correct owned flag. */
-    if (!self->owned) {
-#ifdef ARENA_IMPLEMENTATION
-        if (!memory_empty(self->allocator)) {
-            *self = str_alloc_init_static(self->data, self->size, self->allocator);
-        }
-        else {
-            *self = str_init_static(self->data, self->size);
-        }
-#else
-        *self = str_init_static(self->data, self->size);
-#endif // ARENA_IMPLEMENTATION
-    }
-
-    /* A refused arena degrades the COW above to the empty Str; char_*_remove_2
-     * would abort on the null it carries (checked) or write through it (unchecked),
-     * and the size decrement below would underflow. Refuse instead. */
-    if (memory_empty(self->data)) {
-        trace_log_pop();
-
-        return;
-    }
-
-    /* char_remove_2 borrows the replacement from the HEAP and free()s the old buffer,
-     * so an arena-backed Str has to go through the arena-aware twin or its block is
-     * released by the wrong allocator. Mirrors str_repeat's branch. */
-#ifdef ARENA_IMPLEMENTATION
-    if (!memory_empty(self->allocator)) {
-        char_alloc_remove_2(&self->data, self->size, index, self->allocator);
-    }
-    else {
-        char_remove_2(&self->data, self->size, index);
-    }
-#else
-    char_remove_2(&self->data, self->size, index);
-#endif // ARENA_IMPLEMENTATION
-
-    self->size -= 1;
 
     trace_log_pop();
 }
@@ -2126,7 +2138,13 @@ void str_repeat(Str *const self, USize const count) {
         return;
     }
 
-    error_check_out_of_bound_uint(LOG_METADATA, "count", count, "USIZE_MAX / self->size", USIZE_MAX / self->size, "self->size * count overflows USize", count > USIZE_MAX / self->size);
+    /* count is a value, so an overflowing product refuses in every build - self unchanged -
+     * rather than aborting in checked builds and wrapping the borrow small in unchecked ones. */
+    if (count > USIZE_MAX / self->size) {
+        trace_log_pop();
+
+        return;
+    }
 
     USize const new_size = self->size * count;
 
@@ -2134,10 +2152,9 @@ void str_repeat(Str *const self, USize const count) {
     if (!memory_empty(self->allocator)) {
         char *const arena_buffer = char_alloc_repeat_2(self->data, self->size, count, self->allocator);
 
-        /* char aborts on a refused arena today, so this null never arrives - the
-         * guard is the str-side contract, so a future graceful char refusal cannot
-         * be adopted as data == nullptr with size > 0. Refuses BEFORE the uninit,
-         * leaving self intact. */
+        /* char_alloc_repeat_2 refuses a refused arena to nullptr (since 2026-08-29); this
+         * guard keeps the str-side contract - a null is never adopted as data == nullptr
+         * with size > 0. Refuses BEFORE the uninit, leaving self intact. */
         if (memory_empty(arena_buffer)) {
             trace_log_pop();
 
@@ -2239,6 +2256,13 @@ void str_reverse(Str *const self) {
 void str_set_size(Str *const self, USize const size) {
     error_check_null(LOG_METADATA, "self", (void*) self);
 
+    /* The one bound provable without a capacity field: the EMPTY state has no buffer for any
+     * size to fit in. Everything else stays the caller's guarantee - erase and move_2 leave
+     * allocation > size + 1 legitimately, so size > self->size is not provably wrong. */
+    if (memory_empty(self->data) && size != 0) {
+        return;
+    }
+
     self->size = size;
 }
 
@@ -2268,10 +2292,10 @@ Str str_slice(Str const *const self, USize const index) {
      * produced a heap owner (correctly paired with free(), but inconsistent). */
 #ifdef ARENA_IMPLEMENTATION
     Str const str = memory_empty(self->allocator)
-        ? str_init_static((char*) self->data + index, self->size - index)
+        ? str_init_static(self->data + index, self->size - index)
         : str_alloc_init_static(self->data + index, self->size - index, self->allocator);
 #else
-    Str const str = str_init_static((char*) self->data + index, self->size - index);
+    Str const str = str_init_static(self->data + index, self->size - index);
 #endif // ARENA_IMPLEMENTATION
 
     trace_log_pop();
@@ -2351,16 +2375,19 @@ Str str_split_2(Str const *const self, char const *const delimiter, USize const 
      * token. An empty self has nothing to split either way. Both are settled
      * here because char_find_3 rejects the nullptr an empty Str carries. */
     if (self->size == 0 || delimiter_size == 0) {
-        Str const whole = self->size == 0 ? str_init_1() : str_init_static(self->data, self->size);
+        Str const whole = self->size == 0 ? _str_init_like(self) : _str_init_static_like(self, self->data, self->size);
 
         trace_log_pop();
 
         return whole;
     }
 
+    /* The token carries the source's allocator (str_slice's shape): a heap owner cut from an
+     * arena-backed Str had to be freed individually while everything around it was released
+     * in bulk. An empty first token is the EMPTY Str, still carrying the allocator. */
     USize const index = char_find_3(self->data, self->size, 0, (char*) delimiter, delimiter_size);
     USize const split_size = index == CHAR_NPOS ? self->size : index;
-    Str const str = split_size > 0 ? str_init_static(self->data, split_size) : str_init_1();
+    Str const str = _str_init_static_like(self, self->data, split_size);
 
     trace_log_pop();
 
@@ -2541,17 +2568,44 @@ void str_trim(Str *const self) {
     }
 #endif // ARENA_IMPLEMENTATION
 
-    Str const buffer = str_from_trim(self);
+    /* The arena twin's shape (str_alloc_trim); the heap leaf declines only on a refused
+     * arena it is never given, so the guard is for symmetry. Nothing to trim is a no-op, pure
+     * whitespace becomes the EMPTY Str, anything else adopts the exact-size copy. */
+    if (self->size == 0) {
+        trace_log_pop();
+
+        return;
+    }
+
+    char *const data = char_from_trim_2(self->data, self->size);
+
+    if (memory_empty(data)) {
+        trace_log_pop();
+
+        return;
+    }
+
+    USize const data_size = char_length(data);
 
     str_uninit(self);
 
-    *self = buffer;
+    if (data_size == 0) {
+        char_delete(data);
+    }
+    else {
+        self->data = data;
+        self->size = data_size;
+        self->owned = true;
+    }
 
     trace_log_pop();
 }
 
 void str_uninit(Str *const self) {
     trace_log_push(LOG_METADATA);
+
+    /* Checked HERE: the arena build reads self->allocator before _str_uninit's own check. */
+    error_check_null(LOG_METADATA, "self", (void*) self);
 
 #ifdef ARENA_IMPLEMENTATION
     _str_uninit(self, self->allocator);
@@ -2572,4 +2626,34 @@ void str_upper(Str *const self) {
     }
 
     trace_log_pop();
+}
+
+bool str_wipe(Str *const self) {
+    trace_log_push(LOG_METADATA);
+
+    error_check_null(LOG_METADATA, "self", (void*) self);
+
+    /* EMPTY: nothing to wipe. Checked before `owned`, which is false in that state too. */
+    if (self->data == nullptr) {
+        trace_log_pop();
+
+        return true;
+    }
+
+    /* A VIEW is untouched: it may sit on a literal or on a payload another owner still uses. */
+    if (!self->owned) {
+        trace_log_pop();
+
+        return false;
+    }
+
+    /* Every owner is terminated and holds at least size + 1 bytes, so the live bytes plus the
+     * terminator are the extent Str can prove; it has no capacity to wipe past that. */
+    memory_wipe(self->data, self->size + CHAR_END_CHARACTER);
+
+    self->size = 0;
+
+    trace_log_pop();
+
+    return true;
 }

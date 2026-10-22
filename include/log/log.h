@@ -24,6 +24,10 @@
  * Error Handling:
  *   - If log_init has not been called, _log_require_initialized prints an error and exits. This is
  *     intentional: the module fails fast when used without initialization.
+ *   - log_message_try_1/_2 are the twins for a path that must not end the process (a degradation
+ *     branch that already survived an allocation refusal): while the logger is not initialized -
+ *     before log_init, or after log_uninit - they return without any I/O; while it is, they are
+ *     log_message_1/_2 exactly. They never swallow a failure - only the uninitialized state.
  *
  * Thread Safety:
  *   - Each thread owns its log state (thread_local Log _log); per-thread operations need no locking.
@@ -44,13 +48,22 @@
  *     second changes.
  *   - Set autoflush=false for high-volume logging and flush on demand with log_print_time().
  *
+ * Limits:
+ *   - One log line - a message, or a whole debug block such as an array dump - is assembled in a
+ *     per-thread 8 KB buffer and committed with a single write (whole-line atomicity). A longer
+ *     line is cut at the cap and ends with "...[truncated]" so the cut is visible; an array dump
+ *     that hits it has no closing brace. Split large dumps, or raise _LOG_LINE_BUFFER_SIZE in log.c.
+ *   - The caller-owned mirror (log_set_buffer) keeps what fits: a line longer than the remaining
+ *     capacity is cut to it, always terminated.
+ *
  * Compile-time debug stripping:
  *   - To strip log_debug_* calls in release builds, define LOG_MAX_LEVEL (0=ERROR,1=WARN,2=INFO,
  *     3=DEBUG) and guard each call site with #if !defined(LOG_MAX_LEVEL) || LOG_MAX_LEVEL >= 3.
  *     CFW style prohibits macro-wrapping function names, so there is no automatic replacement.
  *
  * Dependencies:
- *   - <limits.h>, <stdarg.h>, <stdlib.h>, <string.h>, <time.h>, <console/console.h>
+ *   - <limits.h>, <stdarg.h>, <stdlib.h>, <string.h>, <time.h>, <console/console.h> (which brings
+ *     <stdio.h> for FILE and <types.h> for the fixed-width types and CFW_ATTR_PRINTF)
  *   - LOG_THREAD_IMPLEMENTATION: <stdatomic.h>, <thread/thread.h>
  *
  * See log.c for implementation details.
@@ -290,7 +303,8 @@ FILE* log_get_stream(void);
  * @brief Initialize the logging system.
  * @param config Level, stream, timestamp_enabled, and autoflush settings.
  *
- * Must be called before any other log function. Under LOG_THREAD_IMPLEMENTATION, call from the main
+ * Must be called before any other log function - except log_is_initialized and the
+ * log_message_try_* twins, which are defined for the uninitialized state. Under LOG_THREAD_IMPLEMENTATION, call from the main
  * thread before spawning workers; workers inherit the config on first use (one-shot sync).
  */
 void log_init(LogConfig const config);
@@ -337,6 +351,38 @@ CFW_ATTR_PRINTF(5, 6)
 void log_message_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...);
 
 /**
+ * @brief Log a printf-style message at the given level, or do nothing while the
+ *        logger is not initialized (before log_init, or after log_uninit).
+ * @param level Severity of this message (e.g. LOG_LEVEL_INFO).
+ * @param fmt   printf-style format string.
+ * @param ...   Arguments for the format string.
+ *
+ * The twin of log_message_1 for a path that must not end the process - a
+ * degradation branch that has just survived a refused allocation. While the logger
+ * is not initialized (before log_init, or after log_uninit) it returns without any
+ * I/O instead of the fail-fast exit; while it is, it is log_message_1 exactly (same
+ * threshold, same stream).
+ */
+CFW_ATTR_PRINTF(2, 3)
+void log_message_try_1(LogLevel const level, char const *fmt, ...);
+
+/**
+ * @brief Log a printf-style message with source metadata, or do nothing while the
+ *        logger is not initialized (before log_init, or after log_uninit).
+ * @param level    Severity of this message.
+ * @param file     Source file (__FILE__).
+ * @param line     Source line (__LINE__).
+ * @param function Source function (__func__).
+ * @param fmt      printf-style format string.
+ * @param ...      Arguments for the format string.
+ *
+ * The twin of log_message_2 with log_message_try_1's contract: no I/O before
+ * log_init, identical to log_message_2 after it.
+ */
+CFW_ATTR_PRINTF(5, 6)
+void log_message_try_2(LogLevel const level, char const *file, I32 const line, char const *function, char const *fmt, ...);
+
+/**
  * @brief Log a printf-style message at the given level with source metadata and a trailing newline.
  * @param level    Severity of this message.
  * @param file     Source file (__FILE__).
@@ -376,10 +422,12 @@ void log_set_autoflush(bool const autoflush);
 
 /**
  * @brief Set the caller-owned output buffer.
- * @param buffer      The buffer to write into; pass nullptr to disable buffering.
- * @param buffer_size Size of the buffer in bytes.
+ * @param buffer          The buffer to write into; pass nullptr to disable buffering.
+ * @param buffer_capacity Capacity of the buffer in bytes (log_get_buffer_size answers the bytes
+ *                        USED). Zero disables buffering whatever buffer is - a zero-capacity
+ *                        buffer would otherwise be handed to log_get_buffer unterminated.
  */
-void log_set_buffer(char *const buffer, USize const buffer_size);
+void log_set_buffer(char *const buffer, USize const buffer_capacity);
 
 /**
  * @brief Set the minimum log level threshold.

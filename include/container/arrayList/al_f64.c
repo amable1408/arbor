@@ -52,10 +52,10 @@ AL_F64 al_f64_alloc_init_2(USize const capacity, Arena *allocator) {
 
     al_f64.capacity = capacity;
 
-    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
-     * the borrow below returns a tiny block while the stored capacity stays
-     * enormous. reserve refused this already; the constructors did not, and
-     * the header note asserted a check that only existed there. */
+    /* The byte size is a bare multiply: a large capacity wraps it, so the
+     * borrow below would return a tiny block while the stored capacity stays
+     * enormous. reserve refuses this already; the constructors set capacity
+     * directly and need the same guard. */
     if (al_f64.capacity > USIZE_MAX / sizeof(F64)) {
         al_f64.capacity = 0;
 
@@ -66,11 +66,11 @@ AL_F64 al_f64_alloc_init_2(USize const capacity, Arena *allocator) {
 
     al_f64.data = (F64*) allocator_borrow(sizeof(F64) * al_f64.capacity, allocator);
 
-    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
-     * null data is what defeated add()'s refused-reserve re-read - it compares
-     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
-     * capacity is what makes that re-read, shrink, at() and the init_3 copy
-     * guard all degrade correctly. */
+    /* A REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data defeats add()'s refused-reserve re-read - it compares size
+     * against capacity, sees 0 != n, and writes through the null. Zeroing
+     * capacity here is what makes that re-read, shrink, at() and the init_3
+     * copy guard all degrade correctly. */
     if (memory_empty((void*) al_f64.data)) {
         al_f64.capacity = 0;
     }
@@ -80,7 +80,7 @@ AL_F64 al_f64_alloc_init_2(USize const capacity, Arena *allocator) {
     return al_f64;
 }
 
-AL_F64 al_f64_alloc_init_3(F64 *const data, USize const data_size, Arena *allocator) {
+AL_F64 al_f64_alloc_init_3(F64 const *const data, USize const data_size, Arena *allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -88,7 +88,12 @@ AL_F64 al_f64_alloc_init_3(F64 *const data, USize const data_size, Arena *alloca
 
     AL_F64 al_f64 = al_f64_alloc_init_2(data_size, allocator);
 
-    for (USize i = 0; i < al_f64.capacity; i += 1) {
+    /* Bounded by BOTH: the write is bounded by capacity, the read of data[i] by the
+     * caller's data_size. They are independent quantities, and the source bound is
+     * dead only because init_2 currently sets capacity to exactly data_size or 0 -
+     * any future change that rounds capacity up (as bit-packed al_bool's word
+     * granularity invites) would turn this into a read past the caller's array. */
+    for (USize i = 0; i < al_f64.capacity && i < data_size; i += 1) {
         al_f64.data[i] = data[i];
 
         al_f64.size += 1;
@@ -107,10 +112,10 @@ AL_F64* al_f64_alloc_new_1(Arena *allocator) {
     AL_F64 *const al_f64 = (AL_F64*) allocator_borrow(sizeof(AL_F64), allocator);
 
     /* The STRUCT borrow, not the element buffer: a refused arena returns null
-     * here and this wrote a whole struct through it. The constructors were
-     * taught to survive a refused arena this round and this frame was missed,
-     * so the module header's blanket "a refused arena leaves the list
-     * unchanged" promise was false for the whole alloc_new_* trio. */
+     * here, and writing through it would put a whole struct through null. This
+     * frame needs the same refused-arena guard the other constructors carry,
+     * or the module header's blanket "a refused arena leaves the list
+     * unchanged" promise is false for the whole alloc_new_* trio. */
     if (memory_empty((void*) al_f64)) {
         trace_log_pop();
 
@@ -145,7 +150,7 @@ AL_F64* al_f64_alloc_new_2(USize const capacity, Arena *allocator) {
     return al_f64;
 }
 
-AL_F64* al_f64_alloc_new_3(F64 *const data, USize const data_size, Arena *allocator) {
+AL_F64* al_f64_alloc_new_3(F64 const *const data, USize const data_size, Arena *allocator) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -279,13 +284,7 @@ void al_f64_delete(AL_F64 **const self) {
     error_check_null(LOG_METADATA, "self", (void*) self);
     error_check_null(LOG_METADATA, "*self", (void*) *self);
 
-    if (!memory_empty((void*) (*self)->data)) {
-#ifdef ARENA_IMPLEMENTATION
-        allocator_release((void*) (*self)->data, (*self)->allocator);
-#else
-        allocator_release((void*) (*self)->data);
-#endif // ARENA_IMPLEMENTATION
-    }
+    al_f64_uninit(*self);
 
 #ifdef ARENA_IMPLEMENTATION
     allocator_release((void*) (*self), (*self)->allocator);
@@ -293,7 +292,6 @@ void al_f64_delete(AL_F64 **const self) {
     allocator_release((void*) (*self));
 #endif // ARENA_IMPLEMENTATION
 
-    // Clear the caller's handle; never write through *self, which was just released.
 #ifdef MEMORY_NON_DANGLING_POINTER
     *self = nullptr;
 #endif // MEMORY_NON_DANGLING_POINTER
@@ -382,10 +380,10 @@ AL_F64 al_f64_init_2(USize const capacity) {
 
     al_f64.capacity = capacity;
 
-    /* M-1: the byte size is a bare multiply, so a large capacity wraps it and
-     * the borrow below returns a tiny block while the stored capacity stays
-     * enormous. reserve refused this already; the constructors did not, and
-     * the header note asserted a check that only existed there. */
+    /* The byte size is a bare multiply: a large capacity wraps it, so the
+     * borrow below would return a tiny block while the stored capacity stays
+     * enormous. reserve refuses this already; the constructors set capacity
+     * directly and need the same guard. */
     if (al_f64.capacity > USIZE_MAX / sizeof(F64)) {
         al_f64.capacity = 0;
 
@@ -400,11 +398,11 @@ AL_F64 al_f64_init_2(USize const capacity) {
     al_f64.data = (F64*) allocator_borrow(sizeof(F64) * al_f64.capacity);
 #endif // ARENA_IMPLEMENTATION
 
-    /* M-2: a REFUSED arena hands back null here. Leaving capacity at n with a
-     * null data is what defeated add()'s refused-reserve re-read - it compares
-     * size against capacity, saw 0 != n, and wrote through the null. Zeroing
-     * capacity is what makes that re-read, shrink, at() and the init_3 copy
-     * guard all degrade correctly. */
+    /* A REFUSED arena hands back null here. Leaving capacity at n with a
+     * null data defeats add()'s refused-reserve re-read - it compares size
+     * against capacity, sees 0 != n, and writes through the null. Zeroing
+     * capacity here is what makes that re-read, shrink, at() and the init_3
+     * copy guard all degrade correctly. */
     if (memory_empty((void*) al_f64.data)) {
         al_f64.capacity = 0;
     }
@@ -414,7 +412,7 @@ AL_F64 al_f64_init_2(USize const capacity) {
     return al_f64;
 }
 
-AL_F64 al_f64_init_3(F64 *const data, USize const data_size) {
+AL_F64 al_f64_init_3(F64 const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);
@@ -422,7 +420,12 @@ AL_F64 al_f64_init_3(F64 *const data, USize const data_size) {
 
     AL_F64 al_f64 = al_f64_init_2(data_size);
 
-    for (USize i = 0; i < al_f64.capacity; i += 1) {
+    /* Bounded by BOTH: the write is bounded by capacity, the read of data[i] by the
+     * caller's data_size. They are independent quantities, and the source bound is
+     * dead only because init_2 currently sets capacity to exactly data_size or 0 -
+     * any future change that rounds capacity up (as bit-packed al_bool's word
+     * granularity invites) would turn this into a read past the caller's array. */
+    for (USize i = 0; i < al_f64.capacity && i < data_size; i += 1) {
         al_f64.data[i] = data[i];
 
         al_f64.size += 1;
@@ -463,7 +466,7 @@ AL_F64* al_f64_new_2(USize const capacity) {
     return al_f64;
 }
 
-AL_F64* al_f64_new_3(F64 *const data, USize const data_size) {
+AL_F64* al_f64_new_3(F64 const *const data, USize const data_size) {
     trace_log_push(LOG_METADATA);
 
     error_check_null(LOG_METADATA, "data", (void*) data);

@@ -191,6 +191,14 @@ static char* _arbor_real_path(char const *const path) {
     char buffer[_ARBOR_PATH_BUFFER_SIZE] = DEFAULT_INITIALIZATION;
 
 #ifdef _WIN32
+    // A name Win32 would trim (a component ending in '.' or ' ') would open its twin and
+    // report the twin's link target / identity: unresolvable rather than wrong.
+    if (file_path_trimmed_windows(path)) {
+        trace_log_pop();
+
+        return nullptr;
+    }
+
     // FILE_FLAG_BACKUP_SEMANTICS is required to open a directory handle; the final path
     // name follows reparse points, unlike _fullpath (which is purely lexical).
     HANDLE const handle = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
@@ -559,7 +567,7 @@ static int _arbor_compare(void const *const left, void const *const right) {
                 result = left_node->mtime < right_node->mtime ? -1 : (left_node->mtime > right_node->mtime ? 1 : 0);
                 break;
             case ARBOR_SORT_EXT:
-                result = _arbor_natural_compare(file_extension_1(left_node->name), file_extension_1(right_node->name));
+                result = _arbor_natural_compare(file_extension(left_node->name), file_extension(right_node->name));
                 break;
             case ARBOR_SORT_NAME:
             default:

@@ -1,10 +1,17 @@
 /*
- * al_str.h - Dynamic array list of Str* for the C Libraries Framework
+ * al_str.h - Dynamic array list of Str values for the C Libraries Framework
  *
  * Features:
  *   - Dynamic, growable array of Str values
  *   - Arena or heap allocation support
- *   - Add, remove, access, and manage Str* elements efficiently
+ *   - Add, remove, access, and manage Str elements efficiently
+ *
+ * Family:
+ *   One of the hand-cloned typed array lists of container/arrayList; al_u64 is
+ *   the canonical instantiation and tools/al_divergence.py measures each
+ *   file's divergence from it. This instantiation owns its Str elements (copy
+ *   on add, uninit on release); add takes a pointer and refuses an own-list
+ *   element.
  *
  * Usage Examples:
  *   @code
@@ -31,8 +38,8 @@
  *   Not thread-safe. Caller must synchronize if used from multiple threads.
  *
  * Memory Management:
- *   - The list owns its Str elements. add stores a copy of the value, remove and uninit
- *     release the element's buffer before the slot is reused, and uninit also releases the
+ *   - The list owns its Str elements. add stores a copy of the value; remove, clear and
+ *     uninit release the element's buffer before the slot is reused, and uninit also releases the
  *     backing array. Arena-backed lists are freed by releasing the arena.
  *
  * Performance Characteristics:
@@ -50,7 +57,7 @@
 #include <container/str/str.h>
 
 /**
- * @brief Dynamic array list of Str pointers.
+ * @brief Dynamic array list of Str values.
  */
 typedef struct {
 #ifdef ARENA_IMPLEMENTATION
@@ -83,7 +90,7 @@ AL_Str al_str_alloc_init_2(USize const capacity, Arena *allocator);
 
 /**
  * @brief Initialize array list from data and size with arena allocator.
- * @param data Array of Str pointers.
+ * @param data Array of Str values.
  * @param data_size Number of elements.
  * @param allocator Arena pointer.
  * @return Initialized AL_Str.
@@ -120,18 +127,27 @@ AL_Str* al_str_alloc_new_2(USize const capacity, Arena *allocator);
 
 /**
  * @brief Allocate a new AL_Str from data and size on the arena.
- * @param data Array of Str pointers.
+ * @param data Array of Str values.
  * @param data_size Number of elements.
  * @param allocator Arena pointer.
  * @return Pointer to new AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Str* al_str_alloc_new_3(Str *const data, USize const data_size, Arena *allocator);
 #endif // ARENA_IMPLEMENTATION
 
 /**
- * @brief Add a Str pointer at the specified index.
+ * @brief Add a Str value (copied into a slot the list owns) at the specified index.
  * @param self Pointer to AL_Str.
- * @param data Pointer to Str.
+ * @param data Pointer to the Str to copy.
  * @param index Index to insert at.
  * @note Declines silently when the allocator refuses the growth (a refused
  *         arena, or a capacity whose byte size would wrap). The list is left
@@ -143,13 +159,17 @@ AL_Str* al_str_alloc_new_3(Str *const data, USize const data_size, Arena *alloca
  *         stores a default-initialized element rather than refusing. That is how
  *         a caller reserves a slot to fill in later; it is not an error path, and
  *         it is why remove/clear skip an empty slot instead of releasing it.
+ * @note A `data` that is one of self's OWN elements (a pointer into this list's storage) is
+ *         REFUSED as a no-op, in every build: the element would be owned twice and released
+ *         twice, and the growth may move it before it is read. Copy it out first if a
+ *         duplicate is really wanted - a shallow copy still shares owned members.
  */
 void al_str_add(AL_Str *const self, Str *const data, USize const index);
 
 /**
- * @brief Add a Str pointer at the beginning.
+ * @brief Add a Str value (copied into a slot the list owns) at the beginning.
  * @param self Pointer to AL_Str.
- * @param data Pointer to Str.
+ * @param data Pointer to the Str to copy.
  * @note Declines silently when the allocator refuses the growth (a refused
  *         arena, or a capacity whose byte size would wrap). The list is left
  *         unchanged, so a caller that must know checks the size afterwards.
@@ -160,42 +180,53 @@ void al_str_add(AL_Str *const self, Str *const data, USize const index);
  *         stores a default-initialized element rather than refusing. That is how
  *         a caller reserves a slot to fill in later; it is not an error path, and
  *         it is why remove/clear skip an empty slot instead of releasing it.
+ * @note A `data` that is one of self's OWN elements (a pointer into this list's storage) is
+ *         REFUSED as a no-op, in every build: the element would be owned twice and released
+ *         twice, and the growth may move it before it is read. Copy it out first if a
+ *         duplicate is really wanted - a shallow copy still shares owned members.
  */
 void al_str_add_first(AL_Str *const self, Str *const data);
 
 /**
- * @brief Add a Str pointer at the end.
+ * @brief Add a Str value (copied into a slot the list owns) at the end.
  * @param self Pointer to AL_Str.
- * @param data Pointer to Str.
+ * @param data Pointer to the Str to copy.
  * @note Declines silently when the allocator refuses the growth (a refused
  *         arena, or a capacity whose byte size would wrap). The list is left
  *         unchanged, so a caller that must know checks the size afterwards.
- *         Where the element type owns memory of its own, that ownership
- *         transfers to this list and is released by remove/clear/uninit.
+ * @note The element is taken BY VALUE into a slot this list owns; where the
+ *         element type owns memory of its own, that ownership transfers here and
+ *         is released by remove/clear/uninit.
  * @note `data` is a POINTER here, not a value: passing nullptr is legal and
  *         stores a default-initialized element rather than refusing. That is how
  *         a caller reserves a slot to fill in later; it is not an error path, and
  *         it is why remove/clear skip an empty slot instead of releasing it.
+ * @note A `data` that is one of self's OWN elements (a pointer into this list's storage) is
+ *         REFUSED as a no-op, in every build: the element would be owned twice and released
+ *         twice, and the growth may move it before it is read. Copy it out first if a
+ *         duplicate is really wanted - a shallow copy still shares owned members.
  */
 void al_str_add_last(AL_Str *const self, Str *const data);
 
 /**
- * @brief Get the Str pointer at the specified index.
+ * @brief Get the address of the Str at the specified index.
  * @param self Pointer to AL_Str.
  * @param index Index to access.
- * @return Pointer to Str at index.
+ * @return Address of the Str at index.
  * @note Bounded by size, not capacity. The slots a clear() leaves inside the
  *         retained capacity are out of contract - reading one is a caller error,
  *         not a way to inspect a released element.
+ * @note The address is valid only until the next add/add_first/add_last/reserve/shrink: any growth may move the backing array and invalidate it.
  */
 Str* al_str_at(AL_Str const *const self, USize const index);
 
 /**
- * @brief Get the last Str pointer in the list.
+ * @brief Get the address of the last Str in the list.
  * @param self Pointer to AL_Str.
- * @return Pointer to last Str.
+ * @return Address of the last Str.
  * @note Answers nullptr on an empty list rather than aborting: emptiness is a
  *         data question, not a broken contract.
+ * @note The address is valid only until the next add/add_first/add_last/reserve/shrink: any growth may move the backing array and invalidate it.
  */
 Str* al_str_back(AL_Str const *const self);
 
@@ -215,11 +246,12 @@ void al_str_delete(AL_Str **const self);
 bool al_str_empty(AL_Str const *const self);
 
 /**
- * @brief Get the first Str pointer in the list.
+ * @brief Get the address of the first Str in the list.
  * @param self Pointer to AL_Str.
- * @return Pointer to first Str.
+ * @return Address of the first Str.
  * @note Answers nullptr on an empty list rather than aborting: emptiness is a
  *         data question, not a broken contract.
+ * @note The address is valid only until the next add/add_first/add_last/reserve/shrink: any growth may move the backing array and invalidate it.
  */
 Str* al_str_front(AL_Str const *const self);
 
@@ -263,7 +295,7 @@ AL_Str al_str_init_2(USize const capacity);
 
 /**
  * @brief Initialize array list from data and size.
- * @param data Array of Str pointers.
+ * @param data Array of Str values.
  * @param data_size Number of elements.
  * @return Initialized AL_Str.
  * @note capacity and data_size are CALLER contracts: zero, or a value large
@@ -297,28 +329,39 @@ AL_Str* al_str_new_2(USize const capacity);
 
 /**
  * @brief Allocate a new AL_Str from data and size on the heap.
- * @param data Array of Str pointers.
+ * @param data Array of Str values.
  * @param data_size Number of elements.
  * @return Pointer to new AL_Str.
+ * @note capacity and data_size are CALLER contracts: zero, or a value large
+ *         enough to wrap the byte size, is checked as a programming error. Never
+ *         pass an unvalidated remote length here - validate it first, or the
+ *         check becomes a remote abort.
+ *         A data_size of zero ABORTS rather than building an empty list: this
+ *         argument is the capacity, and a zero capacity is a caller contract
+ *         under the family's empty-value policy (an empty VALUE is legal
+ *         everywhere; a zero capacity or allocation size is not). Construct with
+ *         init_1 when you want an empty list.
  */
 AL_Str* al_str_new_3(Str *const data, USize const data_size);
 
 /**
- * @brief Remove the Str pointer at the specified index.
+ * @brief Remove the Str value at the specified index.
  * @param self Pointer to AL_Str.
  * @param index Index to remove.
  */
 void al_str_remove(AL_Str *const self, USize const index);
 
 /**
- * @brief Remove the first Str pointer in the list.
+ * @brief Remove the first Str value in the list.
  * @param self Pointer to AL_Str.
+ * @note A call on an empty list is a silent no-op (size stays 0).
  */
 void al_str_remove_first(AL_Str *const self);
 
 /**
- * @brief Remove the last Str pointer in the list.
+ * @brief Remove the last Str value in the list.
  * @param self Pointer to AL_Str.
+ * @note A call on an empty list is a silent no-op (size stays 0).
  */
 void al_str_remove_last(AL_Str *const self);
 

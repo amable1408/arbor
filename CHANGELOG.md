@@ -4,6 +4,14 @@ All notable changes to arbor are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and arbor uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-10-22
+
+### Fixed
+
+- Names Windows would trim (a component ending in '.' or ' ') now resolve as unresolvable instead of reporting their twin's link target / identity.
+- `file_basename`/`file_extension` are POSIX-correct on Linux (a backslash is a filename byte there); this affects `--sort ext` ordering of such names.
+- Re-vendored the CFW subset (file 0.8.0, dir 0.1.2): Windows trailing dot/space and embedded-NUL path refusals.
+
 ## [1.1.1] - 2026-08-26
 
 A bug-fix release. No option or output format changed; one refusal path changed its exit code,

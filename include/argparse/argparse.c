@@ -2697,7 +2697,7 @@ ArgParseResult argparse_parse(ArgParser *const self, I32 const argc, char **cons
     }
 
     if (memory_empty(self->prog)) {
-        self->prog = (argc > 0) ? file_basename_1(argv[0]) : "program";
+        self->prog = (argc > 0) ? file_basename(argv[0]) : "program";
     }
 
     USize const capacity      = (argc > 0) ? (USize) argc : 1;

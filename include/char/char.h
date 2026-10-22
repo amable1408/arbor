@@ -6,6 +6,13 @@
  *     and numeric <-> string conversion for null-terminated char buffers.
  *   - Optional arena-backed allocation gated by ARENA_IMPLEMENTATION.
  *
+ * Naming:
+ *   - The _1.._5 suffix is the arity ladder: each rung adds a size parameter, and a rung
+ *     that takes a size treats its buffer as possibly unterminated (it never measures it).
+ *     The widest rung is the kernel; the narrower ones measure what they lack and forward.
+ *   - _fixed_ forms write into a caller-owned buffer of a given capacity; char_alloc_* forms
+ *     take an Arena and exist only under ARENA_IMPLEMENTATION; new_ / from_ forms allocate.
+ *
  * Usage Examples:
  *   @code
  *   // Create a new string and append data
@@ -25,9 +32,29 @@
  *   @endcode
  *
  * Error Handling:
- *   - All functions check for null pointers and invalid arguments. If invalid, the function
- *     logs an error and returns early (or returns nullptr/0/false as appropriate).
- *   - Functions that allocate memory return nullptr on failure.
+ *   - Two classes, told apart by WHO got it wrong. A PROGRAMMING error - a nullptr where one
+ *     is forbidden, a zero capacity or allocation size (char_new_1's size, char_format's
+ *     capacity) - trips error_check, which ABORTS the process in every build that defines
+ *     ERROR_CHECK_ENABLED (every shipping build does). Nothing "logs and returns early".
+ *   - A DATA-shaped value - an index past the end, a result that does not fit its buffer, a
+ *     needle longer than the haystack, a non-digit byte, a source too long to copy - is
+ *     REFUSED as real control flow in every build: the function is a no-op with self
+ *     unchanged, or answers its documented refusal value ("" for the formatters, nullptr for
+ *     a search, false, 0). Each function's @return / @note names its refusal. The one
+ *     deliberate nullptr INPUT is char_copy_truncate's source, which yields "". The one
+ *     family that does NOT refuse an index is slice / erase / remove: a past-end index there
+ *     is caller error and aborts (each @note says so), as is a start index strictly past the
+ *     end in char_find_slice_2/5.
+ *   - On the HEAP nullptr is never returned: an allocation failure aborts inside memory_alloc.
+ *     A nullptr result means a REFUSED ARENA only (a degenerate arena_init_2 leaves a null
+ *     handler and every borrow answers null): the char_alloc_* producers refuse to nullptr
+ *     and the char_alloc_add_* / remove_* / trim_* mutators leave *self exactly as it was -
+ *     never an abort. char_alloc_add_fixed_* leaves self unchanged only on the insert path
+ *     that needs a snapshot buffer; its append and empty-target paths allocate nothing and
+ *     still succeed.
+ *   - Producers of nothing answer an allocated "" (a join of zero parts, a repeat of zero, a
+ *     trim of pure whitespace, an empty token), never nullptr - char's analogue of the
+ *     String family's EMPTY value.
  *
  * Thread Safety:
  *   - Not thread-safe. Caller must synchronize if used from multiple threads.
@@ -37,16 +64,27 @@
  *     allocate new heap memory. Caller must free with char_delete().
  *   - EXCEPTION: char_slice_* returns a borrowed VIEW into the source (pointer arithmetic,
  *     no allocation). Never free it; use char_new_slice_* for an owned copy.
- *   - Functions that modify strings in place (e.g., char_add_*, char_copy_*, char_fill, etc.)
- *     expect the caller to manage the memory. No allocation or freeing is performed.
+ *   - The in-place writers - char_copy_1/2, char_replace_*, char_fill, char_clear_*,
+ *     char_lower/upper/reverse_* - allocate and free nothing, and write exactly what they are
+ *     told with NO bound: the caller guarantees the capacity. char_copy_3 is the bounded form.
+ *   - The `char **` mutators - char_add_*, char_remove_*, char_trim_* - REALLOCATE: they borrow
+ *     a new buffer and release the old one, so *self must be heap-owned (arena-owned for the
+ *     char_alloc_* twins), and every pointer into the old buffer - `data` included, when it
+ *     aliased - dangles after the call.
  *   - char_delete() is the canonical free function for anything returned by char_new_*,
  *     char_repeat_*, or char_split_* (NOT char_slice_*, which allocates nothing).
  *
  * Performance Characteristics:
  *   - Linear in string length for searches and copies; allocations are O(result size).
+ *   - Every char_add_* reallocates to the exact new size, so an accumulation loop over
+ *     char_add_last_* is O(n^2) in the total length: build with container/string, whose
+ *     capacity grows geometrically, and take the buffer once at the end.
+ *   - char_at walks to the terminator on every call, so indexing a string through it in a
+ *     loop is quadratic: index the buffer directly there.
  *
  * Dependencies:
- *   - allocator/allocator.h (allocation), and the framework numeric/type primitives.
+ *   - allocator/allocator.h (allocation), memory/memory.h, math/scalar.h (math_pow_u,
+ *     math_negate_f), error/error.h and tracelog/tracelog.h (the checks and traces), types.h.
  *
  * See char.c for implementation details.
  */
@@ -65,6 +103,8 @@
  *============================================================================*/
 #define CHAR_END_CHARACTER 1
 #define CHAR_NPOS ((USize) -1)
+/** Content size of a string LITERAL or char array, without the terminator. Applied to a
+ *  pointer it silently yields sizeof(pointer) - 1: never use it on one. */
 #define CHAR_STATIC_SIZE(str) (sizeof(str) - CHAR_END_CHARACTER)
 
 /*==============================================================================
@@ -78,6 +118,7 @@
  * @param data Data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_1(char **const self, char const *const data, USize const self_index, Arena *const allocator);
 
@@ -88,6 +129,7 @@ void char_alloc_add_1(char **const self, char const *const data, USize const sel
  * @param data_size Size of data.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_2(char **const self, char const *const data, USize const data_size, USize const self_index, Arena *const allocator);
 
@@ -98,6 +140,7 @@ void char_alloc_add_2(char **const self, char const *const data, USize const dat
  * @param data Data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_3(char **const self, USize const self_size, char const *const data, USize const self_index, Arena *const allocator);
 
@@ -109,6 +152,7 @@ void char_alloc_add_3(char **const self, USize const self_size, char const *cons
  * @param data_size Size of data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_4(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator);
 
@@ -117,6 +161,7 @@ void char_alloc_add_4(char **const self, USize const self_size, char const *cons
  * @param self Pointer to the string pointer.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_first_1(char **const self, char const *const data, Arena *const allocator);
 
@@ -126,6 +171,7 @@ void char_alloc_add_first_1(char **const self, char const *const data, Arena *co
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_first_2(char **const self, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -135,6 +181,7 @@ void char_alloc_add_first_2(char **const self, char const *const data, USize con
  * @param self_size Current size of the string.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_first_3(char **const self, USize const self_size, char const *const data, Arena *const allocator);
 
@@ -145,6 +192,7 @@ void char_alloc_add_first_3(char **const self, USize const self_size, char const
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_first_4(char **const self, USize const self_size, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -154,6 +202,8 @@ void char_alloc_add_first_4(char **const self, USize const self_size, char const
  * @param self_capacity Capacity of the string buffer.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_first_fixed_1(char *const self, USize const self_capacity, char const *const data, Arena *const allocator);
 
@@ -164,6 +214,8 @@ void char_alloc_add_first_fixed_1(char *const self, USize const self_capacity, c
  * @param data Data to add.
  * @param data_size Size of data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_first_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -174,17 +226,21 @@ void char_alloc_add_first_fixed_2(char *const self, USize const self_capacity, c
  * @param self_size Current size of the string.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_first_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, Arena *const allocator);
 
 /**
- * @brief Add data of given size to the beginning of a string using an arena allocator.
- * @param self Pointer to the string pointer.
+ * @brief Add data of given size to the beginning of a fixed capacity string of given size using an arena allocator.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_first_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -195,6 +251,8 @@ void char_alloc_add_first_fixed_4(char *const self, USize const self_capacity, U
  * @param data Data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_fixed_1(char *const self, USize const self_capacity, char const *const data, USize const self_index, Arena *const allocator);
 
@@ -206,6 +264,8 @@ void char_alloc_add_fixed_1(char *const self, USize const self_capacity, char co
  * @param data_size Size of data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, USize const self_index, Arena *const allocator);
 
@@ -217,18 +277,22 @@ void char_alloc_add_fixed_2(char *const self, USize const self_capacity, char co
  * @param data Data to add.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const self_index, Arena *const allocator);
 
 /**
- * @brief Add data of given size to a string at a given index using an arena allocator.
- * @param self Pointer to the string pointer.
+ * @brief Add data of given size to a fixed capacity string of given size at a given index using an arena allocator.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Data to add.
  * @param data_size Size of data.
  * @param self_index Index at which to add data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index, Arena *const allocator);
 
@@ -237,6 +301,7 @@ void char_alloc_add_fixed_4(char *const self, USize const self_capacity, USize c
  * @param self Pointer to the string pointer.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_last_1(char **const self, char const *const data, Arena *const allocator);
 
@@ -246,6 +311,7 @@ void char_alloc_add_last_1(char **const self, char const *const data, Arena *con
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_last_2(char **const self, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -255,6 +321,7 @@ void char_alloc_add_last_2(char **const self, char const *const data, USize cons
  * @param self_size Current size of the string.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_last_3(char **const self, USize const self_size, char const *const data, Arena *const allocator);
 
@@ -265,6 +332,7 @@ void char_alloc_add_last_3(char **const self, USize const self_size, char const 
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: see char_add_1; a REFUSED arena leaves *self unchanged (Error Handling).
  */
 void char_alloc_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -274,6 +342,8 @@ void char_alloc_add_last_4(char **const self, USize const self_size, char const 
  * @param self_capacity Capacity of the string buffer.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_last_fixed_1(char *const self, USize const self_capacity, char const *const data, Arena *const allocator);
 
@@ -284,6 +354,8 @@ void char_alloc_add_last_fixed_1(char *const self, USize const self_capacity, ch
  * @param data Data to add.
  * @param data_size Size of data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_last_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -294,17 +366,21 @@ void char_alloc_add_last_fixed_2(char *const self, USize const self_capacity, ch
  * @param self_size Current size of the string.
  * @param data Data to add.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_last_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, Arena *const allocator);
 
 /**
- * @brief Add data of given size to the end of a string using an arena allocator.
- * @param self Pointer to the string pointer.
+ * @brief Add data of given size to the end of a fixed capacity string of given size using an arena allocator.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Data to add.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
+ * @note Refusals: char_add_fixed_4 (index, overflow, fit) and char_add_fixed_1 (aliasing); a
+ *       REFUSED arena leaves self unchanged on the insert path (Error Handling).
  */
 void char_alloc_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, Arena *const allocator);
 
@@ -319,7 +395,9 @@ void char_alloc_delete(char *const self, Arena *const allocator);
  * @brief Create a string from an integer using an arena allocator.
  * @param number Integer value.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_alloc_from_numbers_int_1(ISize const number, Arena *const allocator);
 
@@ -329,7 +407,9 @@ char* char_alloc_from_numbers_int_1(ISize const number, Arena *const allocator);
  * @param padding Number of extra '0' characters prepended to the digits (additive,
  *                not a minimum width).
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_alloc_from_numbers_int_2(ISize const number, U8 const padding, Arena *const allocator);
 
@@ -337,7 +417,9 @@ char* char_alloc_from_numbers_int_2(ISize const number, U8 const padding, Arena 
  * @brief Create a string from an unsigned integer using an arena allocator.
  * @param number Unsigned integer value.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_alloc_from_numbers_uint_1(USize const number, Arena *const allocator);
 
@@ -347,7 +429,9 @@ char* char_alloc_from_numbers_uint_1(USize const number, Arena *const allocator)
  * @param padding Number of extra '0' characters prepended to the digits (additive,
  *                not a minimum width).
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_alloc_from_numbers_uint_2(USize const number, U8 const padding, Arena *const allocator);
 
@@ -355,37 +439,38 @@ char* char_alloc_from_numbers_uint_2(USize const number, U8 const padding, Arena
  * @brief Create an arena-backed trimmed copy of a null-terminated string.
  * @param self Source string.
  * @param allocator Arena allocator to use.
- * @return Newly allocated trimmed string.
+ * @return Newly allocated trimmed string, or nullptr on a refused arena.
  */
-char* char_alloc_from_trim_1(char *const self, Arena *const allocator);
+char* char_alloc_from_trim_1(char const *const self, Arena *const allocator);
 
 /**
  * @brief Create an arena-backed trimmed copy of a string of given size.
  * @param self Source string.
  * @param self_size Size of source string.
  * @param allocator Arena allocator to use.
- * @return Newly allocated trimmed string.
+ * @return Newly allocated trimmed string, or nullptr when the arena was refused (the
+ *         string family degrades on it: string_alloc_from_trim yields the EMPTY String).
  */
-char* char_alloc_from_trim_2(char *const self, USize const self_size, Arena *const allocator);
+char* char_alloc_from_trim_2(char const *const self, USize const self_size, Arena *const allocator);
 
 /**
  * @brief Join an array of null-terminated strings with a separator using an arena allocator.
  * @param parts Array of string pointers. Must not be nullptr; no element may be nullptr.
- * @param count Number of strings in parts. Must be greater than 0.
+ * @param count Number of strings in parts. Zero yields "".
  * @param separator Separator placed between parts. Must not be nullptr (may be empty).
  * @param allocator Arena allocator to use.
- * @return Pointer to the new joined string, or nullptr on failure.
+ * @return Pointer to the new joined string, or nullptr on a refused arena.
  */
 char* char_alloc_join_1(char const *const *const parts, USize const count, char const *const separator, Arena *const allocator);
 
 /**
  * @brief Join an array of strings with a separator of given size using an arena allocator.
  * @param parts Array of string pointers. Must not be nullptr; no element may be nullptr.
- * @param count Number of strings in parts. Must be greater than 0.
+ * @param count Number of strings in parts. Zero yields "".
  * @param separator Separator placed between parts. Must not be nullptr (may be empty).
  * @param separator_size Number of bytes of separator.
  * @param allocator Arena allocator to use.
- * @return Pointer to the new joined string, or nullptr on failure.
+ * @return Pointer to the new joined string, or nullptr on a refused arena.
  */
 char* char_alloc_join_2(char const *const *const parts, USize const count, char const *const separator, USize const separator_size, Arena *const allocator);
 
@@ -402,7 +487,7 @@ void char_alloc_move(char **const self, char **const data, Arena *const allocato
  * @param size Size of the string. Must be non-zero; a zero size is a programming
  *        error and aborts.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
  */
 char* char_alloc_new_1(USize const size, Arena *const allocator);
 
@@ -410,7 +495,7 @@ char* char_alloc_new_1(USize const size, Arena *const allocator);
  * @brief Create a new string from data using an arena allocator.
  * @param data Data to copy.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
  */
 char* char_alloc_new_2(char const *const data, Arena *const allocator);
 
@@ -419,7 +504,7 @@ char* char_alloc_new_2(char const *const data, Arena *const allocator);
  * @param data Data to copy.
  * @param data_size Size of data.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string.
+ * @return Newly allocated string, or nullptr on a refused arena.
  */
 char* char_alloc_new_3(char const *const data, USize const data_size, Arena *const allocator);
 
@@ -429,7 +514,7 @@ char* char_alloc_new_3(char const *const data, USize const data_size, Arena *con
  * @param find Substring to replace. Must not be nullptr.
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @param allocator Arena allocator to use.
- * @return Pointer to the new string, or nullptr on failure.
+ * @return Pointer to the new string, or nullptr on a refused arena.
  * @note An empty find matches nothing, so the result is a verbatim copy of self.
  */
 char* char_alloc_new_replace_1(char const *const self, char const *const find, char const *const replace, Arena *const allocator);
@@ -443,7 +528,7 @@ char* char_alloc_new_replace_1(char const *const self, char const *const find, c
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @param replace_size Number of bytes of replace.
  * @param allocator Arena allocator to use.
- * @return Pointer to the new string, or nullptr on failure.
+ * @return Pointer to the new string, or nullptr on a refused arena.
  * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 char* char_alloc_new_replace_2(char const *const self,
@@ -454,7 +539,7 @@ char* char_alloc_new_replace_2(char const *const self,
  * @param self Source string.
  * @param self_index Index to start slice.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string slice.
+ * @return Newly allocated string slice, or nullptr on a refused arena.
  */
 char* char_alloc_new_slice_1(char const *const self, USize const self_index, Arena *const allocator);
 
@@ -464,7 +549,7 @@ char* char_alloc_new_slice_1(char const *const self, USize const self_index, Are
  * @param self_size Size of source string.
  * @param self_index Index to start slice.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string slice.
+ * @return Newly allocated string slice, or nullptr on a refused arena.
  */
 char* char_alloc_new_slice_2(char const *const self, USize const self_size, USize const self_index, Arena *const allocator);
 
@@ -474,7 +559,7 @@ char* char_alloc_new_slice_2(char const *const self, USize const self_size, USiz
  * @param self_from Start index.
  * @param self_to End index.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string slice.
+ * @return Newly allocated string slice, or nullptr on a refused arena.
  */
 char* char_alloc_new_slice_range_1(char const *const self, USize const self_from, USize const self_to, Arena *const allocator);
 
@@ -485,7 +570,7 @@ char* char_alloc_new_slice_range_1(char const *const self, USize const self_from
  * @param self_from Start index.
  * @param self_to End index.
  * @param allocator Arena allocator to use.
- * @return Newly allocated string slice.
+ * @return Newly allocated string slice, or nullptr on a refused arena.
  */
 char* char_alloc_new_slice_range_2(char const *const self, USize const self_size, USize const self_from, USize const self_to, Arena *const allocator);
 
@@ -511,9 +596,9 @@ void char_alloc_remove_2(char **const self, USize const self_size, USize const i
  * @param data String to repeat.
  * @param count Number of repetitions.
  * @param allocator Arena allocator to use.
- * @return Newly allocated repeated string.
+ * @return Newly allocated repeated string, or nullptr on a refused arena.
  */
-char* char_alloc_repeat_1(char *const data, USize const count, Arena *const allocator);
+char* char_alloc_repeat_1(char const *const data, USize const count, Arena *const allocator);
 
 /**
  * @brief Repeat a string of given size a given number of times using an arena allocator.
@@ -521,9 +606,9 @@ char* char_alloc_repeat_1(char *const data, USize const count, Arena *const allo
  * @param data_size Size of string.
  * @param count Number of repetitions.
  * @param allocator Arena allocator to use.
- * @return Newly allocated repeated string.
+ * @return Newly allocated repeated string, or nullptr on a refused arena.
  */
-char* char_alloc_repeat_2(char *const data, USize const data_size, USize const count, Arena *const allocator);
+char* char_alloc_repeat_2(char const *const data, USize const data_size, USize const count, Arena *const allocator);
 
 /**
  * @brief Split a string by a delimiter using an arena allocator.
@@ -532,7 +617,7 @@ char* char_alloc_repeat_2(char *const data, USize const data_size, USize const c
  * @param allocator Arena allocator to use.
  * @return Newly allocated copy of the FIRST token only - the bytes before the first
  *         delimiter, or the whole string when the delimiter is absent. This does not
- *         return a list; use char_split_next to walk the remaining tokens.
+ *         return a list; use char_split_next to walk the remaining tokens, or nullptr on a refused arena.
  */
 char* char_alloc_split_1(char const *const self, char const *const delimiter, Arena *const allocator);
 
@@ -544,7 +629,7 @@ char* char_alloc_split_1(char const *const self, char const *const delimiter, Ar
  * @param allocator Arena allocator to use.
  * @return Newly allocated copy of the FIRST token only - the bytes before the first
  *         delimiter, or the whole string when the delimiter is absent. This does not
- *         return a list; use char_split_next to walk the remaining tokens.
+ *         return a list; use char_split_next to walk the remaining tokens, or nullptr on a refused arena.
  */
 char* char_alloc_split_2(char const *const self, USize const self_size, char const *const delimiter, Arena *const allocator);
 
@@ -557,7 +642,7 @@ char* char_alloc_split_2(char const *const self, USize const self_size, char con
  * @param allocator Arena allocator to use.
  * @return Newly allocated copy of the FIRST token only - the bytes before the first
  *         delimiter, or the whole string when the delimiter is absent. This does not
- *         return a list; use char_split_next to walk the remaining tokens.
+ *         return a list; use char_split_next to walk the remaining tokens, or nullptr on a refused arena.
  */
 char* char_alloc_split_3(char const *const self, USize const self_size, char const *const delimiter, USize const delimiter_size, Arena *const allocator);
 
@@ -586,7 +671,11 @@ void char_alloc_trim_2(char **const self, USize const self_size, Arena *const al
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param self_index Index in the string where data will be inserted. Must be <= string length.
- * @note If self or data is nullptr, or index is out of bounds, the function logs an error and returns early.
+ * @note A nullptr self or data ABORTS (caller error). An index past the end, a size that overflows,
+ *       or - in the fixed forms - a result that does not fit self_capacity is REFUSED as a no-op
+ *       with self unchanged, in every build.
+ * @note data may point inside *self at any index: the new buffer is built before the old one
+ *       is released. The old buffer - data included - is gone after the call.
  */
 void char_add_1(char **const self, char const *const data, USize const self_index);
 
@@ -596,7 +685,11 @@ void char_add_1(char **const self, char const *const data, USize const self_inde
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
  * @param self_index Index in the string where data will be inserted. Must be <= string length.
- * @note If self or data is nullptr, or index/size is out of bounds, the function logs an error and returns early.
+ * @note A nullptr self or data ABORTS (caller error). An index past the end, a size that overflows,
+ *       or - in the fixed forms - a result that does not fit self_capacity is REFUSED as a no-op
+ *       with self unchanged, in every build.
+ * @note data may point inside *self at any index: the new buffer is built before the old one
+ *       is released. The old buffer - data included - is gone after the call.
  */
 void char_add_2(char **const self, char const *const data, USize const data_size, USize const self_index);
 
@@ -606,7 +699,11 @@ void char_add_2(char **const self, char const *const data, USize const data_size
  * @param self_size Size of source string. Must be <= strlen(self).
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param self_index Index in the string where data will be inserted. Must be <= string length.
- * @note If self or data is nullptr, or index/size is out of bounds, the function logs an error and returns early.
+ * @note A nullptr self or data ABORTS (caller error). An index past the end, a size that overflows,
+ *       or - in the fixed forms - a result that does not fit self_capacity is REFUSED as a no-op
+ *       with self unchanged, in every build.
+ * @note data may point inside *self at any index: the new buffer is built before the old one
+ *       is released. The old buffer - data included - is gone after the call.
  */
 void char_add_3(char **const self, USize const self_size, char const *const data, USize const self_index);
 
@@ -617,7 +714,11 @@ void char_add_3(char **const self, USize const self_size, char const *const data
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
  * @param self_index Index in the string where data will be inserted. Must be <= string length.
- * @note If self or data is nullptr, or index/size is out of bounds, the function logs an error and returns early.
+ * @note A nullptr self or data ABORTS (caller error). An index past the end, a size that overflows,
+ *       or - in the fixed forms - a result that does not fit self_capacity is REFUSED as a no-op
+ *       with self unchanged, in every build.
+ * @note data may point inside *self at any index: the new buffer is built before the old one
+ *       is released. The old buffer - data included - is gone after the call.
  */
 void char_add_4(char **const self, USize const self_size, char const *const data, USize const data_size, USize const self_index);
 
@@ -625,6 +726,7 @@ void char_add_4(char **const self, USize const self_size, char const *const data
  * @brief Add data to the beginning of a string.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals: see char_add_1.
  */
 void char_add_first_1(char **const self, char const *const data);
 
@@ -633,6 +735,7 @@ void char_add_first_1(char **const self, char const *const data);
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals: see char_add_1.
  */
 void char_add_first_2(char **const self, char const *const data, USize const data_size);
 
@@ -641,6 +744,7 @@ void char_add_first_2(char **const self, char const *const data, USize const dat
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_size Size of source string. Must be <= strlen(self).
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals: see char_add_1.
  */
 void char_add_first_3(char **const self, USize const self_size, char const *const data);
 
@@ -650,83 +754,132 @@ void char_add_first_3(char **const self, USize const self_size, char const *cons
  * @param self_size Size of source string. Must be <= strlen(self).
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals: see char_add_1.
  */
 void char_add_first_4(char **const self, USize const self_size, char const *const data, USize const data_size);
 
 /**
  * @brief Add data to the beginning of a fixed capacity string.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_first_fixed_1(char *const self, USize const self_capacity, char const *const data);
 
 /**
  * @brief Add data of given size to the beginning of a fixed capacity string.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
  * @param data_size Size of data to add.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_first_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size);
 
 /**
- * @brief Add data to the beginning of a string.
+ * @brief Add data to the beginning of a fixed capacity string of given size.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_first_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data);
 
 /**
- * @brief Add data of given size to the beginning of a string.
+ * @brief Add data of given size to the beginning of a fixed capacity string of given size.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_first_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size);
 
 /**
  * @brief Add data to a fixed capacity string at a given index.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
  * @param self_index Index where data will be inserted.
+ * @note REFUSES as a no-op: a data_size of 0, and a `data` inside self's own buffer that
+ *       is not wholly inside the live bytes [0, self_size) - one that runs past self_size,
+ *       or sits in the spare capacity. A `data` wholly inside the live bytes is legal at
+ *       any index: the insert path reads it from a snapshot, and the append and
+ *       empty-target paths are disjoint from it and need none. These four take no arena,
+ *       so the snapshot is a heap borrow that never declines - a failed allocation ABORTS
+ *       inside memory_alloc; the arena twins char_alloc_add_fixed_* instead leave self
+ *       unchanged when a refused arena answers null to the snapshot borrow.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_fixed_1(char *const self, USize const self_capacity, char const *const data, USize const self_index);
 
 /**
  * @brief Add data of given size to a fixed capacity string at a given index.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
  * @param data_size Size of data to add.
  * @param self_index Index where data will be inserted.
+ * @note REFUSES as a no-op: a data_size of 0, and a `data` inside self's own buffer that
+ *       is not wholly inside the live bytes [0, self_size) - one that runs past self_size,
+ *       or sits in the spare capacity. A `data` wholly inside the live bytes is legal at
+ *       any index: the insert path reads it from a snapshot, and the append and
+ *       empty-target paths are disjoint from it and need none. These four take no arena,
+ *       so the snapshot is a heap borrow that never declines - a failed allocation ABORTS
+ *       inside memory_alloc; the arena twins char_alloc_add_fixed_* instead leave self
+ *       unchanged when a refused arena answers null to the snapshot borrow.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size, USize const self_index);
 
 /**
  * @brief Add data to a fixed capacity string of given size at a given index.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Current size of the string.
  * @param data Pointer to the data to add. Must not be nullptr.
  * @param self_index Index where data will be inserted.
+ * @note REFUSES as a no-op: a data_size of 0, and a `data` inside self's own buffer that
+ *       is not wholly inside the live bytes [0, self_size) - one that runs past self_size,
+ *       or sits in the spare capacity. A `data` wholly inside the live bytes is legal at
+ *       any index: the insert path reads it from a snapshot, and the append and
+ *       empty-target paths are disjoint from it and need none. These four take no arena,
+ *       so the snapshot is a heap borrow that never declines - a failed allocation ABORTS
+ *       inside memory_alloc; the arena twins char_alloc_add_fixed_* instead leave self
+ *       unchanged when a refused arena answers null to the snapshot borrow.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const self_index);
 
 /**
- * @brief Add data of given size to a string at a given index.
+ * @brief Add data of given size to a fixed capacity string of given size at a given index.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
  * @param self_index Index in the string where data will be inserted. Must be <= string length.
- * @note If self or data is nullptr, or index/size is out of bounds, the function logs an error and returns early.
+ * @note A nullptr self or data ABORTS (caller error). An index past the end, a size that overflows,
+ *       or - in the fixed forms - a result that does not fit self_capacity is REFUSED as a no-op
+ *       with self unchanged, in every build.
+ * @note REFUSES as a no-op: a data_size of 0, and a `data` inside self's own buffer that
+ *       is not wholly inside the live bytes [0, self_size) - one that runs past self_size,
+ *       or sits in the spare capacity. A `data` wholly inside the live bytes is legal at
+ *       any index: the insert path reads it from a snapshot, and the append and
+ *       empty-target paths are disjoint from it and need none. These four take no arena,
+ *       so the snapshot is a heap borrow that never declines - a failed allocation ABORTS
+ *       inside memory_alloc; the arena twins char_alloc_add_fixed_* instead leave self
+ *       unchanged when a refused arena answers null to the snapshot borrow.
  */
 void char_add_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size, USize const self_index);
 
@@ -734,6 +887,7 @@ void char_add_fixed_4(char *const self, USize const self_capacity, USize const s
  * @brief Add data to the end of a string.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals: see char_add_1.
  */
 void char_add_last_1(char **const self, char const *const data);
 
@@ -742,6 +896,7 @@ void char_add_last_1(char **const self, char const *const data);
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals: see char_add_1.
  */
 void char_add_last_2(char **const self, char const *const data, USize const data_size);
 
@@ -750,6 +905,7 @@ void char_add_last_2(char **const self, char const *const data, USize const data
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_size Size of source string. Must be <= strlen(self).
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals: see char_add_1.
  */
 void char_add_last_3(char **const self, USize const self_size, char const *const data);
 
@@ -759,42 +915,51 @@ void char_add_last_3(char **const self, USize const self_size, char const *const
  * @param self_size Size of source string. Must be <= strlen(self).
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals: see char_add_1.
  */
 void char_add_last_4(char **const self, USize const self_size, char const *const data, USize const data_size);
 
 /**
  * @brief Add data to the end of a fixed capacity string.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_last_fixed_1(char *const self, USize const self_capacity, char const *const data);
 
 /**
  * @brief Add data of given size to the end of a fixed capacity string.
- * @param self Pointer to the string. Must not be nullptr.
+ * @param self Fixed-capacity buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param data Pointer to the data to add. Must not be nullptr.
  * @param data_size Size of data to add.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_last_fixed_2(char *const self, USize const self_capacity, char const *const data, USize const data_size);
 
 /**
- * @brief Add data to the end of a string.
+ * @brief Add data to the end of a fixed capacity string of given size.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_last_fixed_3(char *const self, USize const self_capacity, USize const self_size, char const *const data);
 
 /**
- * @brief Add data of given size to the end of a string.
+ * @brief Add data of given size to the end of a fixed capacity string of given size.
  * @param self Pointer to the string pointer. Must not be nullptr. Modified in place.
  * @param self_capacity Capacity of the string buffer.
  * @param self_size Size of the string.
  * @param data Pointer to the data to add. Must not be nullptr. Not modified.
  * @param data_size Number of bytes from data to add. Must be <= strlen(data).
+ * @note Refusals (a no-op, self unchanged, in every build): see char_add_fixed_4 for the
+ *       index, overflow and fit rules, char_add_fixed_1 for the aliasing rule.
  */
 void char_add_last_fixed_4(char *const self, USize const self_capacity, USize const self_size, char const *const data, USize const data_size);
 
@@ -817,7 +982,7 @@ char char_at(char const *const self, USize const index);
 bool char_check_number(char const c);
 
 /**
- * @brief Clear a string (set to empty, first byte to '\0').
+ * @brief Clear a string: zero-fills every byte up to the terminator, not just the first.
  * @param self Pointer to the string. Must not be nullptr. Modified in place.
  */
 void char_clear_1(char *const self);
@@ -932,6 +1097,9 @@ bool char_contains_2(char const *const self, USize const self_size, char const *
  * @brief Copy a null-terminated string into another.
  * @param self Destination string. Must not be nullptr. Modified in place.
  * @param data Source string. Must not be nullptr.
+ * @note Writes strlen(data) bytes and NO terminator (char_copy_2's rule): the destination keeps
+ *       whatever byte followed. Unbounded - the caller guarantees the capacity. char_copy_3 is
+ *       the bounded, terminating form.
  */
 void char_copy_1(char *const self, char const *const data);
 
@@ -940,6 +1108,8 @@ void char_copy_1(char *const self, char const *const data);
  * @param self Destination string. Must not be nullptr. Modified in place.
  * @param data Source data. Must not be nullptr.
  * @param data_size Number of bytes to copy.
+ * @note Writes exactly data_size bytes and NO terminator; unbounded. char_copy_3 terminates
+ *       and refuses an over-long source.
  */
 void char_copy_2(char *const self, char const *const data, USize const data_size);
 
@@ -953,6 +1123,8 @@ void char_copy_2(char *const self, char const *const data, USize const data_size
  * @param data_size Number of bytes to copy. May be 0 (copies nothing, still writes
  *        the terminator) — this is the asymmetry with self_capacity above: a
  *        zero-length source is ordinary data, not a caller bug.
+ * @note REFUSES to "" when data_size plus the terminator exceed self_capacity - in every
+ *       build; the fit depends on the VALUE's length, so it is not a caller error.
  */
 void char_copy_3(char *const self, USize const self_capacity, char const *const data, USize const data_size);
 
@@ -1183,7 +1355,7 @@ USize char_find_first_2(char const *const self, USize const self_size, char cons
 /**
  * @brief Find the last occurrence of data in a string starting at an index.
  * @param self Pointer to the string. Must not be nullptr.
- * @param self_index Index to start searching from.
+ * @param self_index Lower bound of the backward search: the scan runs from the end down to it.
  * @param data Data to search for. Must not be nullptr.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
  * @note Mirrors char_find_1: an empty data is found at self_size (the far end),
@@ -1194,7 +1366,7 @@ USize char_find_reverse_1(char const *const self, USize const self_index, char c
 /**
  * @brief Find the last occurrence of data of given size in a string starting at an index.
  * @param self Pointer to the string. Must not be nullptr.
- * @param self_index Index to start searching from.
+ * @param self_index Lower bound of the backward search: the scan runs from the end down to it.
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
@@ -1207,7 +1379,7 @@ USize char_find_reverse_2(char const *const self, USize const self_index, char c
  * @brief Find the last occurrence of data of given size in a string of given size starting at an index.
  * @param self Pointer to the string. Must not be nullptr.
  * @param self_size Size of the string.
- * @param self_index Index to start searching from.
+ * @param self_index Lower bound of the backward search: the scan runs from the end down to it.
  * @param data Data to search for. Must not be nullptr.
  * @param data_size Number of bytes to search for.
  * @return Index of the last occurrence, or CHAR_NPOS if not found.
@@ -1231,7 +1403,10 @@ char* char_find_slice_1(char const *const self, USize const self_index, char con
  * @param self_size Size of the string.
  * @param self_index Index to start searching from.
  * @param c Character to search for.
- * @return Pointer to the first occurrence within self, or nullptr if not found.
+ * @return Pointer to the first occurrence within self, or nullptr if not found - a position
+ *         into the sized buffer, which may be unterminated, not a string. A
+ *         self_index equal to self_size has nothing left to scan and answers nullptr;
+ *         one past self_size is a caller error.
  */
 char* char_find_slice_2(char const *const self, USize const self_size, USize const self_index, char const c);
 
@@ -1250,7 +1425,8 @@ char* char_find_slice_3(char const *const self, USize const self_index, char con
  * @param self_index Index to start searching from.
  * @param data Substring to search for. Must not be nullptr.
  * @param data_size Number of bytes in data.
- * @return Pointer to the first occurrence within self, or nullptr if not found.
+ * @return Pointer to the first occurrence within self, or nullptr if not found - a position
+ *         into the sized buffer, which may be unterminated, not a string.
  */
 char* char_find_slice_4(char const *const self, USize const self_index, char const *const data, USize const data_size);
 
@@ -1261,15 +1437,19 @@ char* char_find_slice_4(char const *const self, USize const self_index, char con
  * @param self_index Index to start searching from.
  * @param data Substring to search for. Must not be nullptr.
  * @param data_size Number of bytes in data.
- * @return Pointer to the first occurrence within self, or nullptr if not found.
+ * @return Pointer to the first occurrence within self, or nullptr if not found - a position
+ *         into the sized buffer, which may be unterminated, not a string.
  */
 char* char_find_slice_5(char const *const self, USize const self_size, USize const self_index, char const *const data, USize const data_size);
 
 /**
  * @brief Format a string with arguments into a buffer of given capacity.
  * @param self Target buffer. Must not be nullptr.
- * @param self_capacity Target buffer capacity.
+ * @param self_capacity Target buffer capacity. Must be non-zero (aborts on 0).
  * @param format Format string. Must not be nullptr.
+ * @note A result longer than self_capacity - 1 is silently TRUNCATED (always terminated);
+ *       the needed size is not reported. Use container/string's string_format when the
+ *       result must grow to fit.
  */
 void char_format(char *const self, USize const self_capacity, char const *const format, ...);
 
@@ -1280,13 +1460,15 @@ void char_format(char *const self, USize const self_capacity, char const *const 
  * @param self Destination buffer. Must not be nullptr. Modified in place.
  * @param self_capacity Size of the destination buffer (including null terminator).
  * @param bytes Byte count to format.
+ * @note Display-only: a buffer too small for the text truncates it (char_format), and "P"
+ *       is the last unit, so exabyte values render as thousands of P.
  */
 void char_from_bytes_human_1(char *const self, USize const self_capacity, USize const bytes);
 
 /**
- * @brief Convert a number (0-255) to its ASCII character representation.
- * @param number Numeric value to convert (typically 0-9 for digits, or ASCII codes).
- * @return The corresponding character, or '\0' if out of range.
+ * @brief Convert a digit value to its character: the inverse of char_to_number.
+ * @param number Digit value, 0-9.
+ * @return '0'-'9' for 0-9, '\0' for anything else.
  */
 char char_from_number(U8 const number);
 
@@ -1310,6 +1492,12 @@ void char_from_numbers_float_1(char *const self, USize const self_capacity, FSiz
  *                     under-reports the space available and the value is refused.
  * @param number Floating-point value to convert.
  * @param precision Number of digits to emit after the decimal point.
+ * @note Rounds half up at the last digit and CARRIES: 0.99999 at precision 4 is "1.0000",
+ *       never "0.9999". REFUSES wholly to "" (never a truncated number) when the result does
+ *       not fit, or for NaN, an infinity, or a magnitude beyond USize.
+ * @note precision is bounded by USIZE_DIGITS_MAX - 1 (19 on 64-bit): larger aborts as caller
+ *       error. precision 0 emits no point ("3"). Digits past the seventeenth carry no
+ *       information at FSize's resolution.
  */
 void char_from_numbers_float_2(char *const self, USize const self_capacity, FSize const number, U8 const precision);
 
@@ -1370,22 +1558,26 @@ void char_from_numbers_uint_2(char *const self, USize const self_capacity, USize
 
 /**
  * @brief Create a trimmed copy of a null-terminated string.
- * @param self Source string.
- * @return Newly allocated trimmed string.
+ * @param self Source string. Not modified.
+ * @return Newly allocated trimmed string ("" for pure whitespace). Caller must free. This
+ *         ALLOCATES despite the from_ name it shares with the in-place formatters.
  */
-char* char_from_trim_1(char *const self);
+char* char_from_trim_1(char const *const self);
 
 /**
  * @brief Create a trimmed copy of a string of given size.
- * @param self Source string.
+ * @param self Source string. Not modified.
  * @param self_size Size of source string.
- * @return Newly allocated trimmed string.
+ * @return Newly allocated trimmed string ("" for pure whitespace). Caller must free. This
+ *         ALLOCATES despite the from_ name it shares with the in-place formatters.
  */
-char* char_from_trim_2(char *const self, USize const self_size);
+char* char_from_trim_2(char const *const self, USize const self_size);
 
 /**
  * @brief Match a string against a glob pattern ('*' = any run, '?' = any one char).
- *        Literal bytes match themselves; there are no character classes or escapes.
+ *        Literal bytes match themselves; there are no character classes or escapes, and
+ *        '*' crosses EVERY byte, '/' included - unlike a path matcher (vestigo's), where a
+ *        segment star stops at the separator.
  * @param pattern Glob pattern. Must not be nullptr (may be "").
  * @param text String to test. Must not be nullptr (may be "").
  * @return true if the whole text matches the whole pattern.
@@ -1440,19 +1632,19 @@ bool char_is_whitespace(char const c);
 /**
  * @brief Join an array of null-terminated strings with a separator into a new string.
  * @param parts Array of string pointers. Must not be nullptr; no element may be nullptr.
- * @param count Number of strings in parts. Must be greater than 0.
+ * @param count Number of strings in parts. Zero yields "".
  * @param separator Separator placed between parts. Must not be nullptr (may be empty).
- * @return Pointer to the new joined string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new joined string. Caller must free.
  */
 char* char_join_1(char const *const *const parts, USize const count, char const *const separator);
 
 /**
  * @brief Join an array of strings with a separator of given size into a new string.
  * @param parts Array of string pointers. Must not be nullptr; no element may be nullptr.
- * @param count Number of strings in parts. Must be greater than 0.
+ * @param count Number of strings in parts. Zero yields "".
  * @param separator Separator placed between parts. Must not be nullptr (may be empty).
  * @param separator_size Number of bytes of separator.
- * @return Pointer to the new joined string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new joined string. Caller must free.
  */
 char* char_join_2(char const *const *const parts, USize const count, char const *const separator, USize const separator_size);
 
@@ -1489,16 +1681,17 @@ void char_move(char **const self, char **const data);
  * @param size Number of content bytes to allocate, NOT counting the null terminator
  *        (a terminator byte is allocated in addition to size). Must be non-zero; a
  *        zero size is a programming error and aborts.
- * @return Pointer to the new string, or nullptr on failure. Caller must free with char_delete().
+ * @return Pointer to the new string. Caller must free with char_delete().
  * @note The buffer is zero-initialized (memory_alloc always zeroes new memory), so
- *       every byte, including the terminator, already reads as zero.
+ *       every byte, including the terminator, already reads as zero. For an empty VALUE
+ *       use char_new_2("").
  */
 char* char_new_1(USize const size);
 
 /**
  * @brief Create a new string from a null-terminated data buffer.
  * @param data Source string. Must not be nullptr.
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
  */
 char* char_new_2(char const *const data);
 
@@ -1506,14 +1699,16 @@ char* char_new_2(char const *const data);
  * @brief Create a new string from a data buffer of given size.
  * @param data Source data. Must not be nullptr.
  * @param data_size Number of bytes to copy.
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
  */
 char* char_new_3(char const *const data, USize const data_size);
 
 /**
  * @brief Create a new string from a signed integer value.
  * @param number Integer value to convert.
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_new_from_numbers_int_1(ISize const number);
 
@@ -1523,14 +1718,18 @@ char* char_new_from_numbers_int_1(ISize const number);
  * @param padding Number of extra '0' characters prepended to the digits. This is
  *                additive, NOT a minimum width: a padding of 3 on the value 7
  *                yields "0007" (3 + 1 digit), not "007".
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_new_from_numbers_int_2(ISize const number, U8 const padding);
 
 /**
  * @brief Create a new string from an unsigned integer value.
  * @param number Unsigned integer value to convert.
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_new_from_numbers_uint_1(USize const number);
 
@@ -1540,7 +1739,9 @@ char* char_new_from_numbers_uint_1(USize const number);
  * @param padding Number of extra '0' characters prepended to the digits. This is
  *                additive, NOT a minimum width: a padding of 3 on the value 7
  *                yields "0007" (3 + 1 digit), not "007".
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
+ * @note Cannot refuse for size: the buffer is allocated to fit, unlike the fixed-buffer
+ *       char_from_numbers_* whose "" means refused.
  */
 char* char_new_from_numbers_uint_2(USize const number, U8 const padding);
 
@@ -1549,7 +1750,7 @@ char* char_new_from_numbers_uint_2(USize const number, U8 const padding);
  * @param self Source string. Must not be nullptr.
  * @param find Substring to replace. Must not be nullptr.
  * @param replace Replacement substring. Must not be nullptr (may be empty).
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
  * @note An empty find matches nothing, so the result is a verbatim copy of self.
  */
 char* char_new_replace_1(char const *const self, char const *const find, char const *const replace);
@@ -1562,7 +1763,7 @@ char* char_new_replace_1(char const *const self, char const *const find, char co
  * @param find_size Number of bytes of find.
  * @param replace Replacement substring. Must not be nullptr (may be empty).
  * @param replace_size Number of bytes of replace.
- * @return Pointer to the new string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string. Caller must free.
  * @note A find_size of 0 matches nothing, so the result is a verbatim copy of self.
  */
 char* char_new_replace_2(char const *const self, USize const self_size, char const *const find, USize const find_size, char const *const replace, USize const replace_size);
@@ -1571,7 +1772,7 @@ char* char_new_replace_2(char const *const self, USize const self_size, char con
  * @brief Create a new string slice from a given index.
  * @param self Source string. Must not be nullptr.
  * @param self_index Index to start the slice (inclusive).
- * @return Pointer to the new string slice, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string slice. Caller must free.
  */
 char* char_new_slice_1(char const *const self, USize const self_index);
 
@@ -1580,7 +1781,7 @@ char* char_new_slice_1(char const *const self, USize const self_index);
  * @param self Source string. Must not be nullptr.
  * @param self_size Number of bytes in the source string.
  * @param self_index Index to start the slice (inclusive).
- * @return Pointer to the new string slice, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string slice. Caller must free.
  */
 char* char_new_slice_2(char const *const self, USize const self_size, USize const self_index);
 
@@ -1589,7 +1790,7 @@ char* char_new_slice_2(char const *const self, USize const self_size, USize cons
  * @param self Source string. Must not be nullptr.
  * @param self_from Start index (inclusive).
  * @param self_to End index (inclusive).
- * @return Pointer to the new string slice, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string slice. Caller must free.
  */
 char* char_new_slice_range_1(char const *const self, USize const self_from, USize const self_to);
 
@@ -1599,7 +1800,7 @@ char* char_new_slice_range_1(char const *const self, USize const self_from, USiz
  * @param self_size Number of bytes in the source string.
  * @param self_from Start index (inclusive).
  * @param self_to End index (inclusive).
- * @return Pointer to the new string slice, or nullptr on failure. Caller must free.
+ * @return Pointer to the new string slice. Caller must free.
  */
 char* char_new_slice_range_2(char const *const self, USize const self_size, USize const self_from, USize const self_to);
 
@@ -1629,32 +1830,37 @@ void char_remove_2(char **const self, USize const self_size, USize const index);
  * @brief Repeat a string a given number of times.
  * @param data Source string to repeat. Must not be nullptr.
  * @param count Number of repetitions.
- * @return Pointer to the new repeated string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new repeated string. Caller must free.
  */
-char* char_repeat_1(char *const data, USize const count);
+char* char_repeat_1(char const *const data, USize const count);
 
 /**
  * @brief Repeat a string of given size a given number of times.
  * @param data Source string to repeat. Must not be nullptr.
  * @param data_size Number of bytes in the source string.
  * @param count Number of repetitions.
- * @return Pointer to the new repeated string, or nullptr on failure. Caller must free.
+ * @return Pointer to the new repeated string. Caller must free.
  */
-char* char_repeat_2(char *const data, USize const data_size, USize const count);
+char* char_repeat_2(char const *const data, USize const data_size, USize const count);
 
 /**
- * @brief Replace a character at an index in a string.
- * @param self Destination string. Must not be nullptr. Modified in place.
- * @param self_index Index of the character to replace.
+ * @brief Overwrite self from self_index with data and terminate right after it - the
+ *        module's splice primitive, NOT a one-character replace: everything past the
+ *        written bytes is cut off ("abcdef", 1, "X" -> "aX").
+ * @param self Destination string. Must not be nullptr. Modified in place. Unbounded: the
+ *        caller guarantees self_index + strlen(data) + 1 bytes of capacity.
+ * @param self_index Index at which the overwrite starts.
  * @param data Source string to copy from. Must not be nullptr.
  */
 void char_replace_1(char *const self, USize const self_index, char const *const data);
 
 /**
- * @brief Replace a character at an index in a string with data of given size.
+ * @brief Overwrite self from self_index with data_size bytes and terminate right after
+ *        them - the sized splice primitive (see char_replace_1): the tail is cut off, and
+ *        nothing is bounded, so the caller guarantees self_index + data_size + 1 bytes.
  * @param self Destination string. Must not be nullptr. Modified in place.
- * @param self_index Index of the character to replace.
- * @param data Source string to copy from. Must not be nullptr.
+ * @param self_index Index at which the overwrite starts.
+ * @param data Source bytes. Must not be nullptr.
  * @param data_size Number of bytes to copy from data.
  * @note A data_size of 0 writes no bytes but still writes the terminator at self_index.
  */
@@ -1678,7 +1884,8 @@ void char_reverse_2(char *const self, USize const self_size);
  * @param self Source string. Must not be nullptr.
  * @param self_index Index to start the slice (inclusive).
  * @return Borrowed VIEW into self at self_index - NOT a copy and NOT owned.
- *         Must not be passed to char_delete; it stays valid only while self does.
+ *         Must not be passed to char_delete; it stays valid only while self does. A
+ *         self_index strictly past the end aborts (caller error); at the end it is "".
  */
 char* char_slice_1(char const *const self, USize const self_index);
 
@@ -1689,7 +1896,8 @@ char* char_slice_1(char const *const self, USize const self_index);
  * @param self_index Index to start the slice (inclusive).
  * @return Borrowed VIEW into self at self_index - NOT a copy and NOT owned.
  *         Must not be passed to char_delete; it stays valid only while self does.
- *         Use char_new_slice_* when an owned copy is wanted.
+ *         Use char_new_slice_* when an owned copy is wanted. A self_index strictly past
+ *         self_size aborts (caller error); equal to it is "".
  */
 char* char_slice_2(char const *const self, USize const self_size, USize const self_index);
 
@@ -1747,7 +1955,8 @@ char* char_split_3(char const *const self, USize const self_size, char const *co
  * @return true if a token was produced, false when iteration is complete.
  * @note An empty delimiter marks no split point, so the whole remaining string is
  *       returned as one final token. Splitting an empty self yields exactly one
- *       empty token, then reports iteration complete.
+ *       empty token, then reports iteration complete. A cursor already past self_size
+ *       answers false rather than reading beyond it.
  */
 bool char_split_next(char const *const self,
     USize const self_size, char const *const delimiter, USize const delimiter_size, USize *const index, USize *const token_from, USize *const token_size);
@@ -1789,7 +1998,7 @@ U8 char_to_number(char const number);
 /**
  * @brief Convert a null-terminated string to a floating-point number.
  * @param number String to convert. Must not be nullptr.
- * @return Parsed floating-point value, or 0 on error.
+ * @return Parsed floating-point value, or 0 on error. See char_to_numbers_float_2.
  */
 FSize char_to_numbers_float_1(char const *const number);
 
@@ -1798,6 +2007,12 @@ FSize char_to_numbers_float_1(char const *const number);
  * @param number String to convert. Must not be nullptr.
  * @param number_size Number of bytes to parse.
  * @return Parsed floating-point value, or 0 on error.
+ * @note Lossy, lenient dialect: digits, '.' and '-' only, stopping at the first other byte.
+ *       A second '.' is ignored and a '-' anywhere negates ("1.2.3" -> 1.23, "1-2" -> -12).
+ *       The integer part accumulates in FSize and cannot wrap (an over-long run rounds,
+ *       then reaches infinity); a fraction digit is dropped once taking it would overflow the
+ *       exact accumulator - the twentieth at the latest - which is below the type's resolution
+ *       anyway. Use char_try_to_number_f to detect a malformed input instead.
  */
 FSize char_to_numbers_float_2(char const *const number, USize const number_size);
 
@@ -1816,7 +2031,7 @@ ISize char_to_numbers_int_1(char const *const number);
  * @note Lossy parse: the magnitude accumulates unsigned and saturates at ISIZE_MAX
  *       (or ISIZE_MIN when the input carries a leading minus sign) on overflow, rather
  *       than wrapping. Use char_try_to_number_i to detect overflow instead of silently
- *       absorbing it.
+ *       absorbing it; it takes a terminated string, so copy a sized span first.
  */
 ISize char_to_numbers_int_2(char const *const number, USize const number_size);
 
@@ -1834,7 +2049,7 @@ USize char_to_numbers_uint_1(char const *const number);
  * @return Parsed unsigned integer value, or 0 on error.
  * @note Lossy parse: the value accumulates and saturates at USIZE_MAX on overflow,
  *       rather than wrapping. Use char_try_to_number_u to detect overflow instead
- *       of silently absorbing it.
+ *       of silently absorbing it; it takes a terminated string, so copy a sized span first.
  */
 USize char_to_numbers_uint_2(char const *const number, USize const number_size);
 
@@ -1847,13 +2062,15 @@ char char_to_upper(char const c);
 
 /**
  * @brief Trim whitespace by replacing a null-terminated string.
- * @param self Pointer to the string pointer. Modified in place.
+ * @param self Pointer to the string pointer. REALLOCATED: unlike lower/upper/reverse/fill,
+ *        which work in place, the old buffer is released and *self points at a new
+ *        exact-size one, so *self must be heap-owned.
  */
 void char_trim_1(char **const self);
 
 /**
  * @brief Trim whitespace by replacing a string of given size.
- * @param self Pointer to the string pointer. Modified in place.
+ * @param self Pointer to the string pointer. REALLOCATED: see char_trim_1.
  * @param self_size Size of source string.
  */
 void char_trim_2(char **const self, USize const self_size);
@@ -1878,6 +2095,10 @@ bool char_try_to_bool(char const *const value, bool *const out);
  * @param out Destination written only on success. Must not be nullptr.
  * @return true if the whole string is a valid number in range; false on empty input,
  *         trailing characters, or overflow (in which case out is left untouched).
+ * @note strtod dialect: leading whitespace, an optional sign, "inf" / "nan" and hexadecimal
+ *       floats are accepted - unlike the lossy char_to_numbers_float_*, which stop at the
+ *       first byte that is not a digit, '.' or '-'. A value too small to represent is accepted
+ *       as the denormal or zero strtod produced; only overflow (an infinity) fails.
  */
 bool char_try_to_number_f(char const *const value, FSize *const out);
 
@@ -1887,6 +2108,8 @@ bool char_try_to_number_f(char const *const value, FSize *const out);
  * @param out Destination written only on success. Must not be nullptr.
  * @return true if the whole string is a valid integer in range; false on empty input,
  *         trailing characters, or overflow (in which case out is left untouched).
+ * @note strtoll dialect, base 10: leading whitespace and an optional '+' or '-' are
+ *       accepted; a "0x" prefix is trailing garbage, not hexadecimal.
  */
 bool char_try_to_number_i(char const *const value, ISize *const out);
 
@@ -1896,6 +2119,8 @@ bool char_try_to_number_i(char const *const value, ISize *const out);
  * @param out Destination written only on success. Must not be nullptr.
  * @return true if the whole string is a valid unsigned integer in range; false on empty
  *         input, a leading '-', trailing characters, or overflow (out left untouched).
+ * @note strtoull dialect, base 10: leading whitespace and an optional '+' are accepted; a
+ *       "0x" prefix is trailing garbage, not hexadecimal.
  */
 bool char_try_to_number_u(char const *const value, USize *const out);
 
